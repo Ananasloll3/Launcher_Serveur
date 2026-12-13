@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    SDK des extensions du launcher : tout ce qu'une extension peut utiliser.
+    Le launcher (Windows et lsrv) et chaque extension y font référence. On n'y retire jamais rien :
+    une extension faite pour une version du SDK doit continuer de marcher avec les suivantes.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Launcher_Serveur.Sdk</RootNamespace>
+    <AssemblyName>Launcher_Serveur.Sdk</AssemblyName>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <Version>1.0.0</Version>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591;CS1573</NoWarn>
+  </PropertyGroup>
+
+</Project>

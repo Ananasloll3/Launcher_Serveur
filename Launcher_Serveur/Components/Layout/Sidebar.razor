@@ -1,0 +1,171 @@
+@implements IDisposable
+@inject AppState State
+@inject ServerManager Manager
+@inject RemoteHost RemoteHost
+@inject NativeService Native
+@inject DialogService Dialogs
+@inject ToastService Toasts
+
+<aside class="sidebar">
+    <div class="brand">
+        <div class="logo">🎮</div>
+        <div class="grow">Launcher de serveurs</div>
+    </div>
+
+    <div class="sidebar-scroll">
+        <button class="side-item @(State.View == View.Home ? "active" : "")" @onclick="() => State.Show(View.Home)">
+            <span class="icon">🏠</span><span class="meta"><span class="name">Tableau de bord</span></span>
+        </button>
+
+        @foreach (var host in State.Hosts)
+        {
+            var h = host;
+            var remote = h as RemoteServerHost;
+            <div class="side-section">
+                <div class="side-title">
+                    <span>@(h.IsRemote ? "🌐" : "💻")</span>
+                    <span class="grow" title="@h.Title" translate="@(h.IsRemote ? "no" : "yes")">@h.Title</span>
+                    @if (remote != null)
+                    {
+                        @if (!remote.Connected && Connections != null) { <button class="btn ghost small" title="Réessayer maintenant" @onclick="() => Connections.RetryNow(remote)">↻</button> }
+                        <button class="btn ghost small" title="Se déconnecter" @onclick="() => Disconnect(remote)">✕</button>
+                    }
+                </div>
+
+                @if (remote != null && !remote.Connected)
+                {
+                    <div class="side-empty">@(string.IsNullOrEmpty(remote.Status) ? "Connexion perdue." : remote.Status)</div>
+                }
+                else if (h.Servers.Count == 0)
+                {
+                    <div class="side-empty">@(h.IsRemote ? "Aucun serveur partagé avec toi." : Manager.RootFolderValid ? "Aucun serveur dans le dossier." : "Choisis le dossier des serveurs (Paramètres).")</div>
+                }
+                @foreach (var s in h.Servers)
+                {
+                    var name = s.Name;
+                    bool active = State.View == View.Server && State.SelectedHost == h && State.SelectedServer == name;
+                    <button class="side-item st-@s.State @(active ? "active" : "")" @onclick="() => State.SelectServer(h, name)">
+                        <ServerAvatar Icon="@s.Icon" Name="@s.Name" State="@s.State" />
+                        <span class="meta">
+                            <span class="name">@s.Name</span>
+                            <span class="sub">@s.Game · @s.StateText@(s.State == "Running" && s.TracksPlayers ? " · " + s.PlayerCount + " joueur" + (s.PlayerCount > 1 ? "s" : "") : "")</span>
+                        </span>
+                    </button>
+                }
+                @if (remote != null && remote.Connected && h.Role >= RemoteRole.Owner)
+                {
+                    <button class="side-item" @onclick="() => State.Show(View.Users, h)">
+                        <span class="icon">👥</span><span class="meta"><span class="name">Gérer les accès</span></span>
+                    </button>
+                }
+            </div>
+        }
+    </div>
+
+    <div class="side-nav">
+        <button class="side-item @(State.View == View.Share ? "active" : "")" @onclick="() => State.Show(View.Share)">
+            <span class="icon">📡</span>
+            <span class="meta">
+                <span class="name">Partager mes serveurs</span>
+                <span class="sub">@(RemoteHost.IsRunning ? "Activé · " + RemoteHost.GetSessions().Count + " connecté(s)" : "Désactivé")</span>
+            </span>
+        </button>
+        <button class="side-item @(State.View == View.Friends ? "active" : "")" @onclick="() => State.Show(View.Friends)">
+            <span class="icon">🌐</span><span class="meta"><span class="name">Autres machines</span></span>
+        </button>
+        @if (Extensions != null)
+        {
+            <button class="side-item @(State.View == View.Extensions ? "active" : "")" @onclick="() => State.Show(View.Extensions)">
+                <span class="icon">🧩</span>
+                <span class="meta">
+                    <span class="name">Extensions</span>
+                    <span class="sub">@(Extensions.Installed.Count == 0 ? "Ajouter des fonctions" : Extensions.Installed.Count + " installée" + (Extensions.Installed.Count > 1 ? "s" : ""))</span>
+                </span>
+            </button>
+        }
+        <button class="side-item @(State.View == View.Settings ? "active" : "")" @onclick="() => State.Show(View.Settings)">
+            <span class="icon">⚙</span><span class="meta"><span class="name">Paramètres</span></span>
+        </button>
+        @if (Native.CanQuit)
+        {
+            <button class="side-item quit-item" title="Arrête proprement les serveurs puis ferme complètement le launcher" @onclick="Quit">
+                <span class="icon">⏻</span><span class="meta"><span class="name">Quitter le launcher</span></span>
+            </button>
+        }
+        @if (State.IsWebOwner)
+        {
+            <button class="side-item" @onclick="() => State.RequestLogout()">
+                <span class="icon">⎋</span><span class="meta"><span class="name">Se déconnecter</span></span>
+            </button>
+        }
+    </div>
+</aside>
+
+@code {
+    [Inject] private IServiceProvider Services { get; set; }
+    private ConnectionManager Connections => Services.GetService(typeof(ConnectionManager)) as ConnectionManager;
+
+    private void Disconnect(RemoteServerHost host)
+    {
+        if (Connections != null) Connections.Disconnect(host);
+        else State.RemoveHost(host);
+    }
+
+    private Launcher_Serveur.Core.Extensions.ExtensionManager Extensions => Services.GetService(typeof(Launcher_Serveur.Core.Extensions.ExtensionManager)) as Launcher_Serveur.Core.Extensions.ExtensionManager;
+
+    /// <summary>Tout éteindre : serveurs arrêtés proprement, puis le launcher (qui ne tourne plus en arrière-plan).</summary>
+    private async Task Quit()
+    {
+        int running = Manager.Servers.Count(s => s.IsProcessAlive);
+        string message = running == 0
+            ? "Le launcher se ferme complètement : il ne tourne plus en arrière-plan.\n\nPour fermer seulement la fenêtre et garder le launcher en marche, ferme-la avec la croix."
+            : running == 1
+                ? "1 serveur tourne : il sera arrêté proprement (son monde est sauvegardé), puis le launcher se ferme complètement.\n\nPour fermer seulement la fenêtre et laisser le serveur tourner, ferme-la avec la croix."
+                : running + " serveurs tournent : ils seront arrêtés proprement (les mondes sont sauvegardés), puis le launcher se ferme complètement.\n\nPour fermer seulement la fenêtre et laisser les serveurs tourner, ferme-la avec la croix.";
+        if (!await Dialogs.Confirm("Quitter le launcher", message, running == 0 ? "Quitter" : "Tout arrêter et quitter", running > 0)) return;
+        if (running > 0) Toasts.Show("Arrêt des serveurs… Le launcher se fermera tout seul ensuite.", "info", 30);
+        Native.Quit();
+    }
+
+    private readonly HashSet<IServerHost> hooked = new HashSet<IServerHost>();
+    private bool renderPending;
+
+    protected override void OnInitialized()
+    {
+        State.Changed += Hook;
+        RemoteHost.SessionsChanged += Refresh;
+        if (Extensions != null) Extensions.Changed += Refresh;
+        Hook();
+    }
+
+    // Branche les événements de chaque hôte (ce PC + amis connectés)
+    private void Hook()
+    {
+        foreach (var h in State.Hosts)
+            if (hooked.Add(h)) h.Changed += OnHostChanged;
+        Refresh();
+    }
+
+    private void OnHostChanged(string server) => Refresh();
+
+    // Regroupe les mises à jour (les stats arrivent toutes les 2 s pour chaque serveur)
+    private void Refresh()
+    {
+        if (renderPending) return;
+        renderPending = true;
+        InvokeAsync(async () =>
+        {
+            await Task.Delay(250);
+            renderPending = false;
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose()
+    {
+        State.Changed -= Hook;
+        RemoteHost.SessionsChanged -= Refresh;
+        if (Extensions != null) Extensions.Changed -= Refresh;
+        foreach (var h in hooked) h.Changed -= OnHostChanged;
+    }
+}

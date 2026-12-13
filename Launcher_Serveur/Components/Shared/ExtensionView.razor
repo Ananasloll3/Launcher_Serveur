@@ -1,0 +1,238 @@
+@* Vue d'une extension isolée (API 2) : l'extension décrit, le launcher affiche. Ses boutons s'exécutent dans son processus. *@
+@using Launcher_Serveur.Core.Extensions.Isolation
+@using Launcher_Serveur.Sdk
+@implements IDisposable
+@inject ExtensionManager Manager
+@inject ToastService Toasts
+@inject DialogService Dialogs
+@inject NativeService Native
+
+@if (error != null)
+{
+    var iso = Item.Isolated;
+    if (iso.State == IsolatedState.Crashed && Item.Slot == UiSlot.ServerTop)
+    {
+        @* Le bandeau du haut reste discret : le message est dans l'onglet de l'extension et sur la page Extensions *@
+    }
+    else if (iso.State == IsolatedState.Crashed)
+    {
+        <div class="notice error ext-view-msg">
+            <b>« @Name » est arrêtée.</b> @iso.LastError
+            <div class="btn-row"><button class="btn ghost small" disabled="@restarting" @onclick="RestartExtension">@(restarting ? "Relance…" : "Relancer l'extension")</button></div>
+        </div>
+    }
+    else if (iso.State == IsolatedState.Starting || iso.State == IsolatedState.Restarting)
+    {
+        if (!Compact) { <div class="dim small ext-view-msg">« @Name » démarre…</div> }
+    }
+    else
+    {
+        <div class="notice error ext-view-msg">« @Name » n'a pas pu afficher cette partie : @error</div>
+    }
+}
+else if (nodes != null && nodes.Count > 0)
+{
+    <div class="ext-view @(busy ? "busy" : null)">
+        <ViewNodes Nodes="nodes" View="this" />
+        @if (log.Count > 0) { <div class="journal">@string.Join("\n", log)</div> }
+    </div>
+}
+else if (nodes != null && Item.Slot == UiSlot.ServerTab)
+{
+    <div class="empty-state dim">Rien à afficher ici pour ce serveur.</div>
+}
+
+@code {
+    [Parameter] public UiContribution Item { get; set; }
+    [Parameter] public string ServerName { get; set; }
+
+    private List<ViewNode> nodes;
+    private string renderId, error, lastServer;
+    private bool busy, restarting, disposed;
+    private int version;
+    private IsolatedState lastState;
+    private DateTime lastRender = DateTime.MinValue;
+    private readonly List<string> log = new List<string>();
+
+    /// <summary>Valeurs des cases, champs et choix (par identifiant).</summary>
+    public Dictionary<string, string> Values { get; private set; } = new Dictionary<string, string>();
+    public bool Busy { get { return busy; } }
+    /// <summary>Petit emplacement (fenêtre Adresse, bandeau) : cartes compactes.</summary>
+    public bool Compact { get { return Item.Slot == UiSlot.ServerAddress || Item.Slot == UiSlot.ServerTop; } }
+    private string Name { get { return Manager.NameOf(Item.ExtensionId); } }
+
+    protected override void OnInitialized()
+    {
+        Manager.RefreshRequested += OnRefreshRequested;
+        Manager.Changed += OnManagerChanged;
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        Manager.RefreshRequested -= OnRefreshRequested;
+        Manager.Changed -= OnManagerChanged;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // La page se redessine souvent (console…) : on ne redemande la vue que si le serveur a changé, ou de temps en temps
+        if (busy) return;
+        if (ServerName != lastServer || nodes == null && error == null || DateTime.UtcNow - lastRender > TimeSpan.FromSeconds(3))
+        {
+            lastServer = ServerName;
+            await LoadAsync();
+        }
+    }
+
+    private void OnRefreshRequested(string server)
+    {
+        if (server != null && ServerName != null && !string.Equals(server, ServerName, StringComparison.OrdinalIgnoreCase)) return;
+        _ = InvokeAsync(async () => { if (!busy) { await LoadAsync(); StateHasChanged(); } });
+    }
+
+    private void OnManagerChanged()
+    {
+        // L'extension a démarré, planté ou redémarré : on redemande la vue
+        if (Item.Isolated.State == lastState) return;
+        _ = InvokeAsync(async () => { if (!busy) { await LoadAsync(); StateHasChanged(); } });
+    }
+
+    private ServerInstance Instance()
+    {
+        if (ServerName == null) return null;
+        return Manager.Servers.Servers.FirstOrDefault(s => string.Equals(s.Name, ServerName, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private async Task LoadAsync()
+    {
+        if (disposed) return;
+        int v = ++version;
+        var iso = Item.Isolated;
+        lastState = iso.State;
+        lastRender = DateTime.UtcNow;
+        try
+        {
+            var r = await iso.RenderAsync(Item.ViewKey, Instance(), Item.Slot, Native.IsDesktop, Values);
+            if (v != version) return;
+            nodes = r?.Nodes ?? new List<ViewNode>();
+            renderId = r?.Id;
+            Values = new Dictionary<string, string>();
+            Collect(nodes);
+            error = null;
+        }
+        catch (Exception ex)
+        {
+            if (v != version) return;
+            nodes = null;
+            error = Clean(ex);
+        }
+        lastState = iso.State;
+    }
+
+    private void Collect(List<ViewNode> list)
+    {
+        if (list == null) return;
+        foreach (var n in list)
+        {
+            if (n.Id != null)
+            {
+                if (n.Type == "toggle") Values[n.Id] = n.Checked == true ? "true" : "false";
+                else Values[n.Id] = n.Value ?? "";
+            }
+            Collect(n.Children);
+        }
+    }
+
+    // ───────── Actions ─────────
+
+    public async Task ClickAsync(ViewNode n)
+    {
+        if (busy || n.Disabled == true || n.Action == null) return;
+        if (!string.IsNullOrEmpty(n.Confirm))
+        {
+            string label = (n.Label ?? "Confirmer").TrimEnd('.', '…');
+            if (!await Dialogs.Confirm(label, n.Confirm, label, n.Style == "danger")) return;
+        }
+        await RunAsync(n.Action);
+    }
+
+    public async Task ChangedAsync(ViewNode n, string value)
+    {
+        if (n.Id != null) Values[n.Id] = value;
+        if (n.Action != null && !busy) await RunAsync(n.Action);
+    }
+
+    public void SetValue(string id, string value)
+    {
+        if (id != null) Values[id] = value;
+    }
+
+    private async Task RunAsync(string action)
+    {
+        var iso = Item.Isolated;
+        busy = true;
+        log.Clear();
+        StateHasChanged();
+        var ui = new ActionCallbacks
+        {
+            Toast = (text, isError) => _ = InvokeAsync(() => { if (isError) Toasts.Error(text); else Toasts.Success(text); }),
+            Log = text => _ = InvokeAsync(() => { log.Add(text); StateHasChanged(); }),
+            Copy = text => _ = InvokeAsync(() => Copy(text)),
+            OpenUrl = url => _ = InvokeAsync(() => OpenUrl(url)),
+            Confirm = async (title, message, ok) =>
+            {
+                bool answer = false;
+                await InvokeAsync(async () => answer = await Dialogs.Confirm(title, message, ok));
+                return answer;
+            },
+            Alert = (title, message) => InvokeAsync(() => Dialogs.Alert(title, message)),
+        };
+        try
+        {
+            bool refresh = await iso.ActionAsync(renderId, action, Instance(), new Dictionary<string, string>(Values), ui);
+            if (refresh) await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            string message = Clean(ex);
+            Toasts.Error(message);
+            if (log.Count > 0) log.Add("✗ " + message);
+            await LoadAsync();
+        }
+        finally
+        {
+            busy = false;
+            StateHasChanged();
+        }
+    }
+
+    public void Copy(string text)
+    {
+        if (Native.Copy(text ?? "")) Toasts.Success("Copié.");
+        else Toasts.Error("Impossible de copier : sélectionne le texte et copie-le à la main.");
+    }
+
+    public void OpenUrl(string url)
+    {
+        string safe = Launcher_Serveur.Core.Platform.WebLink.Safe(url);
+        if (safe != null) Native.Open(safe);
+    }
+
+    private async Task RestartExtension()
+    {
+        restarting = true;
+        StateHasChanged();
+        bool ok = await Task.Run(() => Item.Isolated.RestartAsync());
+        restarting = false;
+        if (!ok) Toasts.Error(Item.Isolated.LastError ?? "L'extension n'a pas pu redémarrer.");
+        await LoadAsync();
+    }
+
+    private static string Clean(Exception ex)
+    {
+        while (ex is AggregateException && ex.InnerException != null) ex = ex.InnerException;
+        if (ex is TimeoutException) return "l'extension ne répond pas.";
+        return ex.Message;
+    }
+}

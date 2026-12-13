@@ -1,0 +1,48 @@
+@* Page HTML de l'interface du launcher, servie par le moteur à la fenêtre du launcher (sur ce PC uniquement) *@
+@using Microsoft.AspNetCore.Http
+@inject AppSettings App
+<!DOCTYPE html>
+<html lang="@(Lang == "zh" ? "zh-CN" : Lang)" data-lang="@Lang" data-lang-fixed class="@(Lang != "fr" ? "i18n-pending" : null)">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex, nofollow" />
+    <base href="/" />
+    <title>Launcher de serveurs</title>
+    <link rel="stylesheet" href="css/app.css" />
+</head>
+<body>
+    <DesktopApp ClientId="@ClientId" @rendermode="new Microsoft.AspNetCore.Components.Web.InteractiveServerRenderMode(false)" />
+
+    @* Liaison avec le moteur coupée un instant (mise à jour, redémarrage) : Blazor affiche ce message tout seul *@
+    <div id="components-reconnect-modal" class="desktop-reconnect">
+        <div class="card stack">
+            <b>Reconnexion au launcher…</b>
+            <span class="dim small">Le moteur du launcher ne répond plus pour l'instant. Tes serveurs continuent de tourner.</span>
+        </div>
+    </div>
+    <div id="blazor-error-ui">
+        Une erreur est survenue dans l'interface. <a href="" class="reload">Recharger</a>
+        <a class="dismiss">✕</a>
+    </div>
+    <script src="js/i18n.js"></script>
+    <script src="_framework/blazor.web.js"></script>
+    <script src="js/app.js"></script>
+    <script>
+        // Session expirée côté moteur (fenêtre restée cachée longtemps) : on recharge, la page affichée est retrouvée
+        new MutationObserver(function () {
+            var m = document.getElementById('components-reconnect-modal');
+            if (m && m.classList.contains('components-reconnect-rejected')) location.reload();
+        }).observe(document.getElementById('components-reconnect-modal'), { attributes: true, attributeFilter: ['class'] });
+    </script>
+</body>
+</html>
+
+@code {
+    [CascadingParameter] public HttpContext HttpContext { get; set; }
+
+    /// <summary>Identifiant de la fenêtre (donné à la connexion) : ses boîtes de dialogue s'ouvrent au bon endroit.</summary>
+    private string ClientId => HttpContext?.Request.Query["client"].ToString();
+
+    private string Lang => App.UiLanguage;
+}

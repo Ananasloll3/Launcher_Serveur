@@ -1,0 +1,210 @@
+@implements IDisposable
+@inject AppState State
+@inject ServerManager Manager
+@inject NativeService Native
+@inject DialogService Dialogs
+@inject ToastService Toasts
+
+@if (!Manager.RootFolderValid)
+{
+    <div class="hero">
+        <div class="big">📁</div>
+        <h1>Bienvenue !</h1>
+        <p class="dim">
+            Choisis le dossier qui contient tes serveurs. Chaque sous-dossier est un serveur :
+            le launcher reconnaît le jeu tout seul (Minecraft, Valheim, Palworld, Rust, ARK, Sons of the Forest…).
+        </p>
+        <div class="btn-row stretch" style="justify-content:center">
+            @if (Native.IsDesktop) { <button class="btn primary" @onclick="PickFolder">Choisir le dossier des serveurs</button> }
+            else { <button class="btn primary" @onclick='() => State.ShowSettings("folders")'>Indiquer le dossier des serveurs</button> }
+            <button class="btn ghost" @onclick="() => State.Show(View.Friends)">🌐 Ajouter une autre machine ou les serveurs d'un ami</button>
+        </div>
+    </div>
+}
+else
+{
+    <div class="stack">
+        @if (State.Hosts.Count > 1)
+        {
+            <div class="card machines-summary">
+                <span><b>@State.Hosts.Count</b> <span>machines</span></span>
+                <span>@RunningText</span>
+                <span>@PlayersText</span>
+                @if (OfflineCount > 0) { <span class="text-orange">@OfflineText</span> }
+            </div>
+        }
+        @foreach (var host in State.Hosts)
+        {
+            var h = host;
+            var remote = h as RemoteServerHost;
+            MachineVm m;
+            machines.TryGetValue(h, out m);
+            <div class="machine-head">
+                @if (h.IsRemote) { <h2 translate="no">🌐 @h.Title</h2> } else { <h2>💻 Ce PC</h2> }
+                @if (remote != null && !remote.Connected) { <span class="badge st-Crashed">@(string.IsNullOrEmpty(remote.Status) ? "Hors ligne" : remote.Status)</span> }
+                else if (h.IsRemote) { <span class="badge role">@Roles.Label(h.Role)</span> }
+                else { <span class="dim small ellipsis">@Manager.App.RootFolder</span> }
+                @if (m != null && (remote == null || remote.Connected))
+                {
+                    <span class="machine-stats">
+                        @if (m.Cpu >= 0) { <span>CPU @m.Cpu.ToString("0") %</span> }
+                        @if (m.RamTotal > 0) { <span>RAM @Format.Bytes(m.RamUsed) / @Format.Bytes(m.RamTotal)</span> }
+                        @if (m.DiskFree >= 0) { <span class="@(m.DiskLow ? "text-red" : "")">@DiskText(m)</span> }
+                    </span>
+                }
+            </div>
+            @if (remote != null && !remote.Connected)
+            {
+                <div class="card dim">@OfflineHelp(remote)</div>
+            }
+            else if (h.Servers.Count == 0)
+            {
+                <div class="card dim">
+                    @if (h.IsRemote) { <span>Aucun serveur partagé avec toi.</span> }
+                    else
+                    {
+                        <div class="stack">
+                            <span>Aucun serveur dans ce dossier. Crée-en un, ou mets chaque serveur dans son propre sous-dossier puis clique sur « Actualiser ».</span>
+                            <div class="btn-row"><button class="btn green" @onclick="() => State.Show(View.NewServer)">＋ Nouveau serveur</button></div>
+                        </div>
+                    }
+                </div>
+            }
+            else
+            {
+                <div class="dashboard">
+                    @foreach (var s in h.Servers)
+                    {
+                        var name = s.Name;
+                        <div class="card server-card st-@s.State" @onclick="() => State.SelectServer(h, name)">
+                            <div class="top">
+                                <ServerAvatar Icon="@s.Icon" Name="@s.Name" State="@s.State" />
+                                <div class="grow">
+                                    <div class="ellipsis" style="font-weight:600">@s.Name</div>
+                                    <div class="dim small ellipsis">@s.Game</div>
+                                </div>
+                                <span class="badge st-@s.State">@s.StateText</span>
+                            </div>
+                            <div class="stats">
+                                @if (s.Alive)
+                                {
+                                    <span>CPU @s.Cpu.ToString("0") %</span>
+                                    <span>RAM @Format.Bytes(s.Ram)</span>
+                                    @if (s.TracksPlayers) { <span>👥 @s.PlayerCount</span> }
+                                }
+                                else if (s.Port.HasValue) { <span>Port @s.Port</span> }
+                            </div>
+                            @if ((s.MyRole ?? h.Role) >= RemoteRole.Moderator)
+                            {
+                                <div class="btn-row" @onclick:stopPropagation="true">
+                                    @if (!s.Active)
+                                    {
+                                        <button class="btn green small" @onclick="() => ServerActions.StartAsync(h, name, Dialogs, Toasts)">▶ Démarrer</button>
+                                    }
+                                    else if (s.Alive)
+                                    {
+                                        <button class="btn orange small" @onclick="() => Stop(h, name)">■ Arrêter</button>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+        }
+    </div>
+}
+
+@code {
+    private readonly HashSet<IServerHost> hooked = new HashSet<IServerHost>();
+    private bool pending;
+
+    protected override void OnInitialized()
+    {
+        State.Changed += Hook;
+        Hook();
+    }
+
+    private void Hook()
+    {
+        foreach (var h in State.Hosts) if (hooked.Add(h)) h.Changed += OnChanged;
+    }
+
+    // ───── État des machines (processeur, mémoire, disque), relu toutes les 5 secondes ─────
+
+    private readonly Dictionary<IServerHost, MachineVm> machines = new Dictionary<IServerHost, MachineVm>();
+    private System.Threading.Timer machineTimer;
+    private bool loadingMachines;
+
+    private int OfflineCount => State.Hosts.OfType<RemoteServerHost>().Count(r => !r.Connected);
+    private string OfflineText => OfflineCount == 1 ? "1 machine hors ligne" : OfflineCount + " machines hors ligne";
+    private string RunningText
+    {
+        get
+        {
+            int running = State.Hosts.Sum(h => h.Servers.Count(s => s.Alive)), total = State.Hosts.Sum(h => h.Servers.Count);
+            return running + " / " + total + " serveurs en marche";
+        }
+    }
+    private string PlayersText
+    {
+        get
+        {
+            int n = State.Hosts.Sum(h => h.Servers.Where(s => s.Alive && s.TracksPlayers).Sum(s => s.PlayerCount));
+            return n == 1 ? "1 joueur connecté" : n + " joueurs connectés";
+        }
+    }
+    private static string DiskText(MachineVm m) => "Disque : " + Format.Bytes(m.DiskFree) + " libres";
+    private static string OfflineHelp(RemoteServerHost r) => r.Connection.KeepConnected
+        ? "Machine injoignable : le launcher réessaie tout seul. Vérifie qu'elle est allumée et que son launcher tourne."
+        : "Machine déconnectée.";
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (firstRender) machineTimer = new System.Threading.Timer(_ => InvokeAsync(LoadMachines), null, 0, 5000);
+    }
+
+    private async Task LoadMachines()
+    {
+        if (loadingMachines) return;
+        loadingMachines = true;
+        try
+        {
+            foreach (var h in State.Hosts)
+            {
+                var remote = h as RemoteServerHost;
+                if ((remote != null && !remote.Connected) || (h.IsRemote && h.Role < RemoteRole.Admin)) { machines.Remove(h); continue; }
+                try { machines[h] = await h.MachineAsync(); }
+                catch { machines.Remove(h); }   // ancien launcher sans cette commande, ou droits insuffisants
+            }
+            foreach (var gone in machines.Keys.Where(k => !State.Hosts.Contains(k)).ToList()) machines.Remove(gone);
+            StateHasChanged();
+        }
+        finally { loadingMachines = false; }
+    }
+
+    private void OnChanged(string _)
+    {
+        if (pending) return;
+        pending = true;
+        InvokeAsync(async () => { await Task.Delay(300); pending = false; StateHasChanged(); });
+    }
+
+    public void Dispose()
+    {
+        machineTimer?.Dispose();
+        State.Changed -= Hook;
+        foreach (var h in hooked) h.Changed -= OnChanged;
+    }
+
+    private void PickFolder()
+    {
+        string path = Native.PickFolder("Choisis le dossier qui contient tes serveurs (un sous-dossier par serveur)", Manager.App.RootFolder);
+        if (path != null) Manager.SetRootFolder(path);
+    }
+
+    private async Task Stop(IServerHost h, string name)
+    {
+        try { await h.StopAsync(name); } catch (Exception ex) { Toasts.Error(ex); }
+    }
+}

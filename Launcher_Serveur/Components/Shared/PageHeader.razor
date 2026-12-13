@@ -1,0 +1,18 @@
+@* En-tête de page : grande icône, titre, phrase d'explication, boutons à droite *@
+
+<div class="settings-head page-head">
+    <span class="ico">@Icon</span>
+    <div class="grow">
+        <h1>@Title</h1>
+        @if (!string.IsNullOrEmpty(Description)) { <p class="dim">@Description</p> }
+    </div>
+    @if (ChildContent != null) { <div class="btn-row">@ChildContent</div> }
+</div>
+
+@code {
+    [Parameter] public string Icon { get; set; }
+    [Parameter] public string Title { get; set; }
+    [Parameter] public string Description { get; set; }
+    /// <summary>Boutons à droite.</summary>
+    [Parameter] public RenderFragment ChildContent { get; set; }
+}

@@ -1,0 +1,192 @@
+@* Éléments d'une vue d'extension (cartes, textes, boutons, champs…), dessinés avec le style du launcher *@
+@using Launcher_Serveur.Sdk
+
+@foreach (var node in Nodes)
+{
+    var n = node;
+    switch (n.Type)
+    {
+        case "card":
+            @if (View.Compact)
+            {
+                <div class="tunnel-card @ToneClass(n.Tone, "on")">
+                    @if (!string.IsNullOrEmpty(n.Text)) { <b>@Rich(n.Text)</b> }
+                    <ViewNodes Nodes="Kids(n)" View="View" />
+                </div>
+            }
+            else
+            {
+                <div class="card ext-card @ToneClass(n.Tone, "on")">
+                    @if (!string.IsNullOrEmpty(n.Text)) { <div class="card-title"><b>@Rich(n.Text)</b></div> }
+                    <div class="stack-sm ext-stack"><ViewNodes Nodes="Kids(n)" View="View" /></div>
+                </div>
+            }
+            break;
+        case "box":
+            <div class="tunnel-card @(n.Style == "on" ? "on" : null)"><ViewNodes Nodes="Kids(n)" View="View" /></div>
+            break;
+        case "head":
+            <div class="card-title-row"><b>@Rich(n.Text)</b>
+                @if (n.Children != null && n.Children.Count > 0) { <div class="btn-row"><ViewNodes Nodes="Kids(n)" View="View" /></div> }
+            </div>
+            break;
+        case "row":
+            <div class="btn-row"><ViewNodes Nodes="Kids(n)" View="View" /></div>
+            break;
+        case "stack":
+            <div class="stack-sm ext-stack"><ViewNodes Nodes="Kids(n)" View="View" /></div>
+            break;
+        case "separator":
+            <hr class="ext-sep" />
+            break;
+        case "title":
+            <b>@Rich(n.Text)</b>
+            break;
+        case "text":
+            <span class="@TextClass(n.Style)">@Rich(n.Text)</span>
+            break;
+        case "notice":
+            <div class="notice @ToneClass(n.Tone, null)">@Rich(n.Text)
+                @if (n.Children != null && n.Children.Count > 0) { <div class="btn-row ext-notice-actions"><ViewNodes Nodes="Kids(n)" View="View" /></div> }
+            </div>
+            break;
+        case "badge":
+            <span class="badge ext-badge @ToneClass(n.Tone, null)">@n.Text</span>
+            break;
+        case "list":
+            <ul class="tunnel-list">@foreach (var item in n.Items ?? new List<string>()) { <li>@Rich(item)</li> }</ul>
+            break;
+        case "code":
+            <div class="code-box">@n.Text</div>
+            break;
+        case "log":
+            <div class="journal">@string.Join("\n", n.Items ?? new List<string>())</div>
+            break;
+        case "copy":
+            <div class="row selectable" title="Cliquer pour copier" @onclick="() => View.Copy(n.Value)">
+                <div class="main-col"><b>@n.Label</b><span class="mono">@n.Value</span></div>
+                <span class="dim small">Copier</span>
+            </div>
+            break;
+        case "link":
+            <a class="link" href="@SafeUrl(n.Url)" target="_blank" rel="noopener" @onclick="() => View.OpenUrl(n.Url)" @onclick:preventDefault>@n.Label</a>
+            break;
+        case "progress":
+            <div class="ext-progress">
+                <div class="progress"><div style="width:@(((n.Ratio ?? 0) * 100).ToString("0.#", CultureInfo.InvariantCulture))%"></div></div>
+                @if (!string.IsNullOrEmpty(n.Text)) { <span class="dim small">@n.Text</span> }
+            </div>
+            break;
+        case "button":
+            <button class="btn @ButtonClass(n)" disabled="@(View.Busy || n.Disabled == true)" @onclick="() => View.ClickAsync(n)">@n.Label</button>
+            break;
+        case "toggle":
+            <div class="ext-field">
+                <label class="check"><input type="checkbox" checked="@(Value(n) == "true")" disabled="@View.Busy"
+                       @onchange="e => View.ChangedAsync(n, IsOn(e))" /> @Rich(n.Label)</label>
+                @if (!string.IsNullOrEmpty(n.Help)) { <span class="dim small ext-help">@Rich(n.Help)</span> }
+            </div>
+            break;
+        case "input":
+            <label class="field ext-field">
+                @if (!string.IsNullOrEmpty(n.Label)) { <span>@n.Label</span> }
+                <input class="input" type="@(n.Style ?? "text")" value="@Value(n)" placeholder="@n.Placeholder" disabled="@View.Busy"
+                       min="@Num(n.Min)" max="@Num(n.Max)" style="@(n.Style == "number" ? "width:130px" : null)"
+                       @oninput="e => View.SetValue(n.Id, e.Value?.ToString())" />
+                @if (!string.IsNullOrEmpty(n.Help)) { <span class="help">@Rich(n.Help)</span> }
+            </label>
+            break;
+        case "choice":
+            <div class="stack-sm ext-choice">
+                @foreach (var o in n.Options ?? new List<ViewOption>())
+                {
+                    var option = o;
+                    <label class="check"><input type="radio" name="@(n.Id + "-" + GetHashCode())" checked="@(Value(n) == option.Value)" disabled="@View.Busy"
+                           @onchange="() => View.ChangedAsync(n, option.Value)" />
+                        <span>@option.Label @if (!string.IsNullOrEmpty(option.Help)) { <span class="dim small"> · @option.Help</span> }</span></label>
+                }
+            </div>
+            break;
+    }
+}
+
+@code {
+    [Parameter] public List<ViewNode> Nodes { get; set; }
+    [Parameter] public ExtensionView View { get; set; }
+
+    private static List<ViewNode> Kids(ViewNode n) { return n.Children ?? new List<ViewNode>(); }
+
+    private string Value(ViewNode n)
+    {
+        string v;
+        return n.Id != null && View.Values.TryGetValue(n.Id, out v) ? v : n.Type == "toggle" ? (n.Checked == true ? "true" : "false") : n.Value;
+    }
+
+    private static string IsOn(ChangeEventArgs e) { return e.Value is bool b && b ? "true" : "false"; }
+
+    /// <summary>Seulement des liens web : jamais « javascript: » ou « file: » (ouverts d'un clic du milieu, ils passeraient à côté du filtre).</summary>
+    private static string SafeUrl(string url)
+    {
+        return Launcher_Serveur.Core.Platform.WebLink.Safe(url) ?? "#";
+    }
+
+    private static string Num(double? d) { return d?.ToString(CultureInfo.InvariantCulture); }
+
+    private static string ToneClass(string tone, string success)
+    {
+        switch (tone)
+        {
+            case "warning": return "warn";
+            case "danger": return "error";
+            case "success": return success ?? "ok";
+            default: return null;
+        }
+    }
+
+    private static string ButtonClass(ViewNode n)
+    {
+        string style;
+        switch (n.Style)
+        {
+            case "primary": style = "primary"; break;
+            case "green": style = "green"; break;
+            case "danger": style = "red"; break;
+            default: style = "ghost"; break;
+        }
+        return n.Small == true ? style + " small" : style;
+    }
+
+    private static string TextClass(string style)
+    {
+        if (string.IsNullOrEmpty(style)) return null;
+        var classes = new List<string>();
+        foreach (string s in style.Split(' '))
+        {
+            switch (s)
+            {
+                case "dim": classes.Add("dim"); break;
+                case "small": classes.Add("small"); break;
+                case "mono": classes.Add("mono"); break;
+                case "bold": classes.Add("ext-bold"); break;
+                case "help": classes.Add("dim"); classes.Add("small"); break;
+            }
+        }
+        return string.Join(" ", classes.Distinct());
+    }
+
+    /// <summary>Texte avec **gras**.</summary>
+    private static RenderFragment Rich(string text) => builder =>
+    {
+        string[] parts = (text ?? "").Split("**");
+        for (int i = 0; i < parts.Length; i++)
+        {
+            if (i % 2 == 1 && i < parts.Length - 1)
+            {
+                builder.OpenElement(1, "b");
+                builder.AddContent(2, parts[i]);
+                builder.CloseElement();
+            }
+            else builder.AddContent(3, i % 2 == 1 ? "**" + parts[i] : parts[i]);
+        }
+    };
+}

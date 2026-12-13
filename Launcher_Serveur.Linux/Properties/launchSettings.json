@@ -1,0 +1,12 @@
+{
+  "profiles": {
+    "lsrv run (version de test)": {
+      "commandName": "Project",
+      "commandLineArgs": "run"
+    },
+    "lsrv (état)": {
+      "commandName": "Project",
+      "commandLineArgs": ""
+    }
+  }
+}

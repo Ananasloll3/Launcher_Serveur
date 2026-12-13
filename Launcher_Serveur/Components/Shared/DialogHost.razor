@@ -1,0 +1,79 @@
+@implements IDisposable
+@inject DialogService Dialogs
+@inject NativeService Native
+
+@{ var d = Dialogs.Current; }
+@if (d != null)
+{
+    <Modal Title="@d.Title" Wide="@(d.Kind == DialogKind.Code)" OnClose="Cancel">
+        <ChildContent>
+            @if (d.Kind == DialogKind.Code)
+            {
+                <p>Envoie ce code à la personne invitée (en message privé, par exemple) :</p>
+                <div class="code-box">@d.Code</div>
+                <div class="notice">
+                    Dans son launcher : <b>Autres machines</b> → <b>Ajouter avec un code</b>.
+                    Le code contient tes adresses (@(d.Addresses.Count == 0 ? "aucune trouvée !" : string.Join(", ", d.Addresses.Select(a => a.Method).Distinct())))
+                    et son launcher essaie chacune jusqu'à ce qu'une marche.
+                    • Hamachi / Radmin VPN / ZeroTier / Tailscale : soyez dans le même réseau virtuel.
+                    • Direct (Internet) : le port doit être ouvert sur ta box.
+                </div>
+                <div class="notice warn">Ce code est comme un mot de passe : ne le donne qu'à cette personne. Tu peux le révoquer à tout moment.</div>
+            }
+            else
+            {
+                <p class="pre">@d.Message</p>
+                @if (d.Kind == DialogKind.Prompt)
+                {
+                    <input class="input" @bind="d.Input" @bind:event="oninput" @onkeydown="PromptKey" />
+                }
+            }
+        </ChildContent>
+        <Actions>
+            @if (d.Kind == DialogKind.Code)
+            {
+                <button class="btn primary" @onclick="() => CopyCode(d.Code)">@(copied ? "Copié ✓" : "Copier le code")</button>
+                <button class="btn ghost" @onclick="() => Dialogs.Close(null)">Fermer</button>
+            }
+            else if (d.Kind == DialogKind.Alert)
+            {
+                <button class="btn primary" @onclick="() => Dialogs.Close(null)">OK</button>
+            }
+            else
+            {
+                <button class="btn ghost" @onclick="Cancel">Annuler</button>
+                <button class="btn @(d.Danger ? "red" : "primary")" @onclick="Ok">@d.OkText</button>
+            }
+        </Actions>
+    </Modal>
+}
+
+@code {
+    private bool copied;
+
+    protected override void OnInitialized() => Dialogs.Changed += OnChanged;
+    private void OnChanged() { copied = false; InvokeAsync(StateHasChanged); }
+    public void Dispose() => Dialogs.Changed -= OnChanged;
+
+    private void Ok()
+    {
+        var d = Dialogs.Current;
+        if (d == null) return;
+        Dialogs.Close(d.Kind == DialogKind.Prompt ? (object)d.Input : true);
+    }
+
+    private void Cancel()
+    {
+        var d = Dialogs.Current;
+        if (d == null) return;
+        Dialogs.Close(d.Kind == DialogKind.Confirm ? (object)false : null);
+    }
+
+    private void PromptKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") Ok();
+        if (e.Key == "Escape") Cancel();
+    }
+
+    private void CopyCode(string code) => copied = Native.Copy(code);
+}

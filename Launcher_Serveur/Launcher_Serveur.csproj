@@ -1,0 +1,94 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>Launcher_Serveur</RootNamespace>
+    <AssemblyName>Launcher_Serveur</AssemblyName>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <ApplicationTitle>Launcher de serveurs</ApplicationTitle>
+    <Version>2.0.0</Version>
+    <!-- Permet aussi de compiler le projet depuis Linux / macOS -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <!-- Avertissements d'API marquées obsolètes mais toujours fonctionnelles sous Windows -->
+    <NoWarn>$(NoWarn);SYSLIB0014;SYSLIB0057;CA1416;CS1998</NoWarn>
+    <!-- Conflit WindowsBase sans effet, venant de la partie WPF du paquet WebView2 -->
+    <MSBuildWarningsAsMessages>$(MSBuildWarningsAsMessages);MSB3277</MSBuildWarningsAsMessages>
+    <!-- Interface web (navigateur / téléphone) : script blazor.web.js -->
+    <RequiresAspNetWebAssets>true</RequiresAspNetWebAssets>
+      <!-- Pas de .pdb / .xml des projets référencés (SDK) à côté de l'exécutable -->
+    <AllowedReferenceRelatedFileExtensions>none</AllowedReferenceRelatedFileExtensions>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Serveur web intégré (interface web) -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebView.WindowsForms" Version="10.0.130" />
+    <PackageReference Include="QRCoder" Version="1.6.0" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="11.0.0" />
+    <PackageReference Include="Velopack" Version="1.2.161" />
+  </ItemGroup>
+
+  <!-- Traductions (anglais, chinois) : lues par le programme, servies à la page -->
+  <ItemGroup>
+    <EmbeddedResource Include="Traductions\textes.tsv" LogicalName="Traductions.textes.tsv" />
+    <None Remove="Traductions\**" />
+  </ItemGroup>
+
+  <!-- SDK des extensions (projet voisin) -->
+  <ItemGroup>
+    <ProjectReference Include="..\Launcher_Serveur.Sdk\Launcher_Serveur.Sdk.csproj" />
+  </ItemGroup>
+
+  <!-- Espaces de noms disponibles partout -->
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+    <Using Include="Launcher_Serveur.Core.Backups" />
+    <Using Include="Launcher_Serveur.Core.Extensions" />
+    <Using Include="Launcher_Serveur.Core.Files" />
+    <Using Include="Launcher_Serveur.Core.Games" />
+    <Using Include="Launcher_Serveur.Core.Games.Minecraft" />
+    <Using Include="Launcher_Serveur.Core.Hosts" />
+    <Using Include="Launcher_Serveur.Core.Java" />
+    <Using Include="Launcher_Serveur.Core.Net" />
+    <Using Include="Launcher_Serveur.Core.Platform" />
+    <Using Include="Launcher_Serveur.Core.Remote" />
+    <Using Include="Launcher_Serveur.Core.Servers" />
+    <Using Include="Launcher_Serveur.Core.Storage" />
+    <Using Include="Launcher_Serveur.Core.Updates" />
+    <Using Include="Launcher_Serveur.Services" />
+  </ItemGroup>
+
+  <!-- L'interface web est copiée à côté de l'exécutable -->
+  <ItemGroup>
+    <Content Update="wwwroot\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- Interface web : le paquet du framework n'ajoute blazor.web.js qu'aux applications console du SDK Web.
+       Le launcher étant une application Windows, on fait la même chose ici. -->
+  <PropertyGroup>
+    <ResolveStaticWebAssetsInputsDependsOn>$(ResolveStaticWebAssetsInputsDependsOn);_LauncherAddBlazorWebJs</ResolveStaticWebAssetsInputsDependsOn>
+  </PropertyGroup>
+  <Target Name="_LauncherAddBlazorWebJs" Condition="'$(BlazorFrameworkStaticWebAssetRoot)' != '' And Exists('$(BlazorFrameworkStaticWebAssetRoot)\blazor.web.js')">
+    <ItemGroup>
+      <_LauncherBlazorJsCandidate Include="$(BlazorFrameworkStaticWebAssetRoot)\blazor.web.js">
+        <RelativePath>_framework/blazor.web.js</RelativePath>
+      </_LauncherBlazorJsCandidate>
+    </ItemGroup>
+    <DefineStaticWebAssets CandidateAssets="@(_LauncherBlazorJsCandidate)" ContentRoot="$(BlazorFrameworkStaticWebAssetRoot)" SourceId="$(PackageId)" SourceType="Discovered" AssetKind="All" AssetMode="CurrentProject" AssetRole="Primary" FingerprintCandidates="true" BasePath="$(StaticWebAssetBasePath)">
+      <Output TaskParameter="Assets" ItemName="_LauncherBlazorJsAsset" />
+    </DefineStaticWebAssets>
+    <DefineStaticWebAssetEndpoints CandidateAssets="@(_LauncherBlazorJsAsset)" ExistingEndpoints="" ContentTypeMappings="@(StaticWebAssetContentTypeMapping)">
+      <Output TaskParameter="Endpoints" ItemName="_LauncherBlazorJsEndpoint" />
+    </DefineStaticWebAssetEndpoints>
+    <ItemGroup>
+      <StaticWebAsset Include="@(_LauncherBlazorJsAsset)" />
+      <StaticWebAssetEndpoint Include="@(_LauncherBlazorJsEndpoint)" />
+    </ItemGroup>
+  </Target>
+
+</Project>

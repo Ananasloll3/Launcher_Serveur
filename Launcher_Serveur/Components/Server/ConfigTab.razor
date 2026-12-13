@@ -1,0 +1,115 @@
+@implements IDisposable
+@inject ToastService Toasts
+@inject DialogService Dialogs
+@inject NativeService Native
+@inject LocalServerHost Local
+@inject IJSRuntime JS
+
+@if (Details == null || Details.ConfigFiles.Count == 0)
+{
+    <div class="card dim">Aucun fichier de configuration trouvé pour ce serveur (ils apparaissent souvent après un premier démarrage).</div>
+}
+else
+{
+    <div class="btn-row">
+        <select class="input" style="max-width:460px" value="@index" @onchange="ChangeFile">
+            @for (int i = 0; i < Details.ConfigFiles.Count; i++)
+            {
+                <option value="@i">@Details.ConfigFiles[i]</option>
+            }
+        </select>
+        <button class="btn primary" disabled="@(!dirty)" @onclick="Save">💾 Enregistrer</button>
+        <button class="btn ghost" @onclick="Reload">Recharger</button>
+        @if (!Host.IsRemote && Native.IsDesktop) { <button class="btn ghost" @onclick="OpenExternal">Ouvrir dans l'éditeur</button> }
+        <span class="small @(dirty ? "" : "dim")" style="@(dirty ? "color:var(--yellow)" : "")">@(dirty ? "● Modifié (Ctrl+S pour enregistrer)" : loaded ? "Enregistré" : "")</span>
+    </div>
+    <textarea class="input editor" spellcheck="false" @bind="text" @bind:event="oninput" @bind:after="() => dirty = true" @ref="editor"></textarea>
+    @if (Alive && saved) { <div class="notice warn">Redémarre le serveur pour appliquer les changements.</div> }
+}
+
+@code {
+    [Parameter] public IServerHost Host { get; set; }
+    [Parameter] public string ServerName { get; set; }
+    [Parameter] public DetailsVm Details { get; set; }
+    [Parameter] public bool Alive { get; set; }
+
+    private ElementReference editor;
+    private DotNetObjectReference<ConfigTab> self;
+    private int index = -1;
+    private string text = "";
+    private bool dirty, loaded, saved;
+    private string loadedFor;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Details == null || Details.ConfigFiles.Count == 0) return;
+        if (loadedFor == ServerName && index >= 0) return;
+        loadedFor = ServerName;
+        await Load(0);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (self == null) self = DotNetObjectReference.Create(this);
+        try { await JS.InvokeVoidAsync("launcher.registerSave", editor, self); } catch { }
+    }
+
+    [JSInvokable]
+    public Task SaveFromShortcut() => InvokeAsync(Save);
+
+    private async Task Load(int i)
+    {
+        try
+        {
+            text = await Host.ReadConfigAsync(ServerName, i);
+            index = i;
+            dirty = false;
+            loaded = true;
+            saved = false;
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    private async Task ChangeFile(ChangeEventArgs e)
+    {
+        int i = int.Parse((string)e.Value);
+        if (dirty && !await Dialogs.Confirm("Modifications non enregistrées", "Abandonner les modifications de ce fichier ?", "Abandonner", true))
+        {
+            StateHasChanged();
+            return;
+        }
+        await Load(i);
+    }
+
+    private async Task Reload()
+    {
+        if (dirty && !await Dialogs.Confirm("Recharger", "Abandonner les modifications non enregistrées ?", "Recharger", true)) return;
+        await Load(index);
+    }
+
+    private async Task Save()
+    {
+        if (!dirty || index < 0) return;
+        try
+        {
+            await Host.WriteConfigAsync(ServerName, index, text);
+            dirty = false;
+            saved = true;
+            Toasts.Success("Fichier enregistré.");
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    private void OpenExternal()
+    {
+        var s = Local.GetInstance(ServerName);
+        if (s == null) return;
+        var files = s.GetConfigFiles();
+        if (index >= 0 && index < files.Count) Native.Open(files[index]);
+    }
+
+    public void Dispose()
+    {
+        if (self != null) self.Dispose();
+    }
+}

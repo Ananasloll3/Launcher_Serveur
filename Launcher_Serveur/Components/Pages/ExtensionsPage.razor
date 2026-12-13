@@ -1,0 +1,425 @@
+@* Extensions : catalogue, installation (catalogue, lien GitHub, fichier), mises à jour, thèmes *@
+@implements IDisposable
+@inject ExtensionManager Manager
+@inject ExtensionCatalog Catalog
+@inject AppSettings App
+@inject ToastService Toasts
+@inject DialogService Dialogs
+@inject NativeService Native
+@inject AppState State
+
+<SideTabs Tabs="Tabs" Active="@Tab" ActiveChanged="t => State.SetTab(PageKey, t)">
+    <Actions>
+        <button class="btn ghost small" disabled="@loading" @onclick="() => Refresh(true)">↻ Actualiser</button>
+    </Actions>
+    <ChildContent>
+        @if (Manager.RestartNeeded)
+        {
+            <div class="notice">
+                Des changements s'appliqueront au prochain démarrage :
+                @(Native.IsDesktop ? "ferme le launcher puis rouvre-le." : "relance lsrv (« sudo systemctl restart lsrv », ou « lsrv down » puis « lsrv up »).")
+            </div>
+        }
+        @switch (Tab)
+        {
+            case "catalog":
+            @* ───────── Catalogue ───────── *@
+            <div class="card stack">
+                <div class="card-title">
+                    <h3 class="grow">🛒 Disponibles</h3>
+                    <input class="input" style="max-width:260px" placeholder="Rechercher…" @bind="search" @bind:event="oninput" />
+                </div>
+                @if (Catalog.LastError != null) { <span class="dim small">@Catalog.LastError</span> }
+                @if (loading) { <span class="dim">Chargement du catalogue…</span> }
+                else
+                {
+                    var available = Available().ToList();
+                    @if (available.Count == 0 && Catalog.LastError == null)
+                    {
+                        <span class="dim">@(string.IsNullOrWhiteSpace(search) ? "Tu as déjà toutes les extensions du catalogue." : "Aucune extension ne correspond.")</span>
+                    }
+                    @foreach (var c in available)
+                    {
+                        var entry = c;
+                        bool tooNew = entry.Api > Launcher_Serveur.Sdk.SdkInfo.ApiVersion;
+                        <div class="ext-row">
+                            <div class="ext-icon">@(string.IsNullOrEmpty(entry.Icon) ? (entry.IsTheme ? "🎨" : "🧩") : entry.Icon)</div>
+                            <div class="grow stack" style="gap:2px">
+                                <div class="inline">
+                                    <b>@entry.Name</b>
+                                    <span class="dim small">v@(entry.Version)@(string.IsNullOrEmpty(entry.Author) ? "" : " · " + entry.Author)</span>
+                                    @if (entry.Official) { <span class="badge st-Running">officielle</span> }
+                                    @if (entry.IsTheme) { <span class="badge">thème</span> }
+                                    @foreach (var g in entry.Games) { <span class="badge">@g</span> }
+                                </div>
+                                <span class="dim small">@entry.Description</span>
+                                @if (tooNew) { <span class="small" style="color:var(--orange)">Demande une version plus récente du launcher.</span> }
+                            </div>
+                            <div class="btn-row" style="flex-wrap:nowrap">
+                                @if (Launcher_Serveur.Core.Platform.WebLink.Safe(entry.Repo) is string repo) { <button class="btn ghost small" @onclick="() => Native.Open(repo)">Page</button> }
+                                <button class="btn primary small" disabled="@(busy || tooNew)" @onclick="() => InstallFromCatalog(entry)">Installer</button>
+                            </div>
+                        </div>
+                    }
+                }
+            </div>
+                break;
+            case "add":
+            @* ───────── Lien GitHub / fichier ───────── *@
+            <div class="card stack">
+                <h3>🔗 Depuis un lien GitHub ou un fichier</h3>
+                <span class="help">Colle le lien de son dépôt GitHub : le launcher prend le fichier <b>.lsx</b> de sa dernière version.</span>
+                <div class="search-bar">
+                    <input class="input" placeholder="https://github.com/auteur/mon-extension" @bind="link" @bind:event="oninput" @onkeydown="OnLinkKey" />
+                    <button class="btn primary" disabled="@(busy || string.IsNullOrWhiteSpace(link))" @onclick="InstallFromLink">@(busy ? "…" : "Ajouter")</button>
+                </div>
+                @if (choices != null)
+                {
+                    <span class="small">Ce dépôt contient plusieurs extensions, choisis :</span>
+                    <div class="btn-row">
+                        @foreach (var p in choices) { var pkg = p; <button class="btn ghost small" @onclick="() => InstallPackage(pkg)">@pkg.FileName</button> }
+                    </div>
+                }
+                <div class="inline">
+                    <span class="dim small">Ou un fichier .lsx :</span>
+                    @if (Native.IsDesktop) { <button class="btn ghost small" disabled="@busy" @onclick="InstallFromFile">Choisir le fichier…</button> }
+                    else
+                    {
+                        <label class="btn ghost small file-pick">Choisir le fichier…<InputFile accept=".lsx" OnChange="Upload" /></label>
+                    }
+                </div>
+                <details>
+                    <summary class="dim small">Adresse du catalogue</summary>
+                    <div class="stack" style="margin-top:8px">
+                        <span class="help">Par défaut : le dépôt « @ExtensionCatalog.CatalogRepoName » du compte GitHub réglé pour les mises à jour du launcher.</span>
+                        <div class="search-bar">
+                            <input class="input" placeholder="@(Catalog.CatalogUrl ?? "https://raw.githubusercontent.com/<compte>/" + ExtensionCatalog.CatalogRepoName + "/main/catalogue.json")" @bind="catalogUrl" />
+                            <button class="btn ghost" @onclick="SaveCatalogUrl">Enregistrer</button>
+                        </div>
+                    </div>
+                </details>
+            </div>
+                break;
+            default:
+            @* ───────── Installées ───────── *@
+            <div class="card stack">
+                @if (installed.Count == 0)
+                {
+                    <span class="dim">Aucune extension pour l'instant. Choisis-en une dans l'onglet Catalogue.</span>
+                }
+                @foreach (var e in installed)
+                {
+                    var ext = e;
+                    var m = ext.Manifest;
+                    var update = ExtensionCatalog.UpdateFor(catalog, ext);
+                    <div class="ext-row @(ext.Enabled ? "" : "off")">
+                        <div class="ext-icon">@(string.IsNullOrEmpty(m.Icon) ? (m.IsTheme ? "🎨" : "🧩") : m.Icon)</div>
+                        <div class="grow stack" style="gap:2px">
+                            <div class="inline">
+                                <b>@m.Name</b>
+                                <span class="dim small">v@(m.Version)@(string.IsNullOrEmpty(m.Author) ? "" : " · " + m.Author)</span>
+                                @if (ext.Origin.Verified) { <span class="badge st-Running" title="Fichier identique à celui du catalogue">✓ vérifiée</span> }
+                                else if (!m.IsTheme) { <span class="badge st-Stopping" title="Pas vérifiée par le catalogue : installée depuis un lien ou un fichier">non vérifiée</span> }
+                                @if (m.IsTheme && Manager.CurrentTheme == m.Id) { <span class="badge st-Running">thème utilisé</span> }
+                            </div>
+                            <span class="dim small">@m.Description</span>
+                            @if (ext.Error != null) { <span class="small" style="color:var(--red)">@ext.Error</span> }
+                            @if (ext.Isolated != null)
+                            {
+                                var iso = ext.Isolated;
+                                switch (iso.State)
+                                {
+                                    case Launcher_Serveur.Core.Extensions.Isolation.IsolatedState.Starting:
+                                        <span class="dim small">Démarrage…</span>
+                                        break;
+                                    case Launcher_Serveur.Core.Extensions.Isolation.IsolatedState.Restarting:
+                                        <span class="small warn-text">Elle a planté : le launcher la redémarre.</span>
+                                        break;
+                                    case Launcher_Serveur.Core.Extensions.Isolation.IsolatedState.Crashed:
+                                        <span class="small danger-text">Arrêtée. @iso.LastError</span>
+                                        break;
+                                }
+                            }
+                            @if (!m.IsTheme && ext.Enabled)
+                            {
+                                @if (m.IsIsolated)
+                                {
+                                    <span class="dim small">@ExtensionManager.DescribePermissions(m.Permissions)</span>
+                                }
+                                else
+                                {
+                                    <span class="dim small" title="Faite pour une ancienne version du launcher (API 1)">Ancienne extension : elle tourne dans le launcher lui-même, sans la protection des extensions récentes.</span>
+                                }
+                            }
+                            @if (ext.Isolated != null && ext.Isolated.Journal.Count > 0)
+                            {
+                                <details>
+                                    <summary class="dim small">Journal de l'extension</summary>
+                                    <div class="journal" style="margin-top:6px">@string.Join("\n", ext.Isolated.Journal.TakeLast(40))</div>
+                                </details>
+                            }
+                            @if (ext.PendingRemoval) { <span class="small" style="color:var(--orange)">Sera supprimée au prochain démarrage.</span> }
+                            else if (ext.PendingVersion != null) { <span class="small" style="color:var(--cyan)">Version @ext.PendingVersion installée : active au prochain démarrage.</span> }
+                            else if (ext.RestartNeeded) { <span class="small" style="color:var(--orange)">@(ext.Enabled ? "Réactivée" : "Désactivée") : effet au prochain démarrage.</span> }
+                        </div>
+                        <div class="btn-row" style="flex-wrap:nowrap">
+                            @if (update != null && !ext.PendingRemoval)
+                            {
+                                <button class="btn green small" disabled="@busy" @onclick="() => InstallFromCatalog(update)">Mettre à jour (v@update.Version)</button>
+                            }
+                            @if (m.IsTheme && ext.Enabled)
+                            {
+                                @if (Manager.CurrentTheme == m.Id) { <button class="btn ghost small" @onclick="() => Manager.SetTheme(null)">Thème par défaut</button> }
+                                else { <button class="btn primary small" @onclick="() => Manager.SetTheme(m.Id)">Utiliser</button> }
+                            }
+                            @if (ext.Isolated != null && ext.Enabled && ext.Isolated.State == Launcher_Serveur.Core.Extensions.Isolation.IsolatedState.Crashed)
+                            {
+                                <button class="btn ghost small" disabled="@restarting.Contains(m.Id)" title="Arrête puis relance l'extension" @onclick="() => RestartExtension(ext)">@(restarting.Contains(m.Id) ? "Relance…" : "Relancer")</button>
+                            }
+                            @if (!ext.PendingRemoval)
+                            {
+                                <button class="btn ghost small" @onclick="() => Toggle(ext)">@(ext.Enabled ? "Désactiver" : "Activer")</button>
+                                <button class="btn ghost small danger-text" @onclick="() => Remove(ext)">Supprimer</button>
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+                break;
+        }
+    </ChildContent>
+</SideTabs>
+
+@code {
+    private const string PageKey = "Extensions";
+    private string Tab => State.TabOf(PageKey, installed.Count == 0 ? "catalog" : "installed");
+
+    private List<SideTab> Tabs => new List<SideTab>
+    {
+        new SideTab("installed", "✅", "Installées", "Gérer, mettre à jour",
+            "Les extensions de ce launcher. Elles tournent à part : si l'une plante, le reste du launcher continue.", installed.Count.ToString()),
+        new SideTab("catalog", "🛒", "Catalogue", "Bedrock, carte, thèmes…",
+            "Ajoute des fonctions au launcher. Installe seulement ce qui te sert.", loading ? null : AvailableCount()),
+        new SideTab("add", "🔗", "Ajouter autrement", "Lien GitHub ou fichier .lsx",
+            "Une extension qui n'est pas dans le catalogue : depuis son dépôt GitHub ou un fichier .lsx."),
+    };
+
+    private string AvailableCount()
+    {
+        var ids = new HashSet<string>(installed.Select(e => e.Manifest.Id));
+        int n = catalog.Extensions.Count(e => !ids.Contains(e.Id));
+        return n > 0 ? n.ToString() : null;
+    }
+
+    private List<InstalledExtension> installed = new List<InstalledExtension>();
+    private Catalog catalog = new Catalog();
+    private bool loading, busy;
+    private string search, link, catalogUrl;
+    private List<GitHubPackage> choices;
+    private readonly HashSet<string> restarting = new HashSet<string>();
+
+    private void OnState() => InvokeAsync(StateHasChanged);
+
+    protected override async Task OnInitializedAsync()
+    {
+        State.Changed += OnState;
+        Manager.Changed += OnChanged;
+        catalogUrl = App.ExtensionCatalogUrl;
+        installed = Manager.Installed.ToList();
+        await Refresh(false);
+    }
+
+    public void Dispose() { Manager.Changed -= OnChanged; State.Changed -= OnState; }
+
+    private void OnChanged()
+    {
+        installed = Manager.Installed.ToList();
+        InvokeAsync(StateHasChanged);
+    }
+
+    private async Task Refresh(bool force)
+    {
+        loading = true;
+        StateHasChanged();
+        catalog = await Catalog.GetAsync(force);
+        installed = Manager.Installed.ToList();
+        loading = false;
+    }
+
+    private IEnumerable<CatalogEntry> Available()
+    {
+        var ids = new HashSet<string>(installed.Select(e => e.Manifest.Id));
+        var list = catalog.Extensions.Where(e => !ids.Contains(e.Id));
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            string q = search.Trim().ToLowerInvariant();
+            list = list.Where(e => (e.Name + " " + e.Description + " " + string.Join(" ", e.Games) + " " + e.Author).ToLowerInvariant().Contains(q));
+        }
+        return list.OrderByDescending(e => e.Official).ThenBy(e => e.IsTheme).ThenBy(e => e.Name);
+    }
+
+    // ───────── Installer ─────────
+
+    private async Task InstallFromCatalog(CatalogEntry entry)
+    {
+        busy = true;
+        try
+        {
+            string path = await Catalog.DownloadAsync(entry);
+            await Finish(path, new ExtensionOrigin { Source = "catalog", Url = entry.Repo, Verified = true });
+        }
+        catch (Exception ex) { Toasts.Error(ex.Message); }
+        finally { busy = false; }
+    }
+
+    private void OnLinkKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !busy && !string.IsNullOrWhiteSpace(link)) _ = InstallFromLink();
+    }
+
+    private async Task InstallFromLink()
+    {
+        busy = true;
+        choices = null;
+        StateHasChanged();
+        try
+        {
+            var packages = await ExtensionCatalog.FindOnGitHubAsync(link);
+            if (packages.Count > 1) { choices = packages; return; }
+            await InstallPackage(packages[0]);
+        }
+        catch (Exception ex) { Toasts.Error(ex.Message); }
+        finally { busy = false; }
+    }
+
+    private async Task InstallPackage(GitHubPackage pkg)
+    {
+        busy = true;
+        choices = null;
+        try
+        {
+            string path = await ExtensionCatalog.DownloadToTempAsync(pkg.Url);
+            await ConfirmAndInstall(path, "github", pkg.Repo != null ? "https://github.com/" + pkg.Repo : pkg.Url);
+            link = null;
+        }
+        catch (Exception ex) { Toasts.Error(ex.Message); }
+        finally { busy = false; }
+    }
+
+    private async Task InstallFromFile()
+    {
+        string path = Native.PickFile("Extension du launcher", "Extension (*.lsx)|*.lsx");
+        if (path == null) return;
+        busy = true;
+        try
+        {
+            string copy = await ExtensionCatalog.DownloadToTempAsync(path);
+            await ConfirmAndInstall(copy, "file", null);
+        }
+        catch (Exception ex) { Toasts.Error(ex.Message); }
+        finally { busy = false; }
+    }
+
+    private async Task Upload(InputFileChangeEventArgs args)
+    {
+        if (args.File == null) return;
+        busy = true;
+        try
+        {
+            string folder = ExtensionCatalog.TempFolder;
+            string path = System.IO.Path.Combine(folder, Guid.NewGuid().ToString("N") + ExtensionManager.PackageExtension);
+            using (var input = args.File.OpenReadStream(200L * 1024 * 1024))
+            using (var output = System.IO.File.Create(path))
+                await input.CopyToAsync(output);
+            await ConfirmAndInstall(path, "file", null);
+        }
+        catch (Exception ex) { Toasts.Error(ex.Message); }
+        finally { busy = false; }
+    }
+
+    /// <summary>
+    /// Fichier venu d'un lien ou d'un fichier : s'il est identique à celui du catalogue, il est vérifié.
+    /// Sinon, l'utilisateur est prévenu que ce code n'est pas vérifié.
+    /// </summary>
+    private async Task ConfirmAndInstall(string path, string source, string url)
+    {
+        var m = ExtensionManager.ReadPackage(path);
+        string sha = ExtensionManager.Sha256(path);
+        var known = catalog.Extensions.FirstOrDefault(e => e.Id == m.Id && string.Equals(e.Sha256, sha, StringComparison.OrdinalIgnoreCase));
+        if (known == null)
+        {
+            string what = m.IsTheme
+                ? "C'est un thème (uniquement des couleurs) : il ne peut rien faire d'autre que changer l'apparence."
+                : "⚠ Cette extension n'est pas vérifiée par le catalogue. "
+                  + (m.IsIsolated
+                      ? ExtensionManager.DescribePermissions(m.Permissions) + "\nElle tourne à part : si elle plante, le launcher et tes serveurs continuent. "
+                        + "Mais comme tout programme, elle a accès à tes fichiers et à internet. "
+                      : "Elle est faite pour une ancienne version du launcher : elle tourne dans le launcher lui-même et peut tout faire sur cette machine "
+                        + "(lire et modifier tes fichiers, se connecter à internet…). ")
+                  + "Installe-la seulement si tu as confiance en son auteur.";
+            if (!await Dialogs.Confirm("Installer « " + m.Name + " » ?",
+                    m.Name + " v" + m.Version + (string.IsNullOrEmpty(m.Author) ? "" : ", par " + m.Author) + "\n"
+                    + (string.IsNullOrEmpty(m.Description) ? "" : m.Description + "\n") + (url != null ? "Source : " + url + "\n" : "") + "\n" + what,
+                    "Installer"))
+            {
+                try { System.IO.File.Delete(path); } catch { }
+                return;
+            }
+        }
+        await Finish(path, new ExtensionOrigin { Source = known != null ? "catalog" : source, Url = url ?? known?.Repo, Verified = known != null });
+    }
+
+    private async Task Finish(string path, ExtensionOrigin origin)
+    {
+        var m = ExtensionManager.ReadPackage(path);
+        // Une extension isolée déjà installée est arrêtée puis relancée : pas sur le fil de l'interface
+        bool restart = await Task.Run(() => Manager.Install(path, origin));
+        try { System.IO.File.Delete(path); } catch { }
+        var ext = Manager.Find(m.Id);
+        if (ext?.Error != null) Toasts.Error("« " + m.Name + " » : " + ext.Error);
+        else if (restart) Toasts.Success("« " + m.Name + " » v" + m.Version + " sera active au prochain démarrage.");
+        else Toasts.Success("« " + m.Name + " » est installée." + (m.IsTheme ? " Clique sur « Utiliser » pour l'appliquer." : ""));
+        installed = Manager.Installed.ToList();
+        State.SetTab(PageKey, "installed");
+    }
+
+    // ───────── Gérer ─────────
+
+    private async Task Toggle(InstalledExtension ext)
+    {
+        bool enable = !ext.Enabled;
+        bool restart = await Task.Run(() => Manager.SetEnabled(ext.Manifest.Id, enable));
+        if (ext.Error != null) Toasts.Error(ext.Error);
+        else if (restart) Toasts.Success("Effet au prochain démarrage.");
+        else if (ext.Manifest.IsIsolated) Toasts.Success("« " + ext.Manifest.Name + " » " + (enable ? "activée." : "désactivée."));
+    }
+
+    private async Task RestartExtension(InstalledExtension ext)
+    {
+        var iso = ext.Isolated;
+        if (iso == null) return;
+        restarting.Add(ext.Manifest.Id);
+        bool ok = await Task.Run(() => iso.RestartAsync());
+        restarting.Remove(ext.Manifest.Id);
+        if (ok) Toasts.Success("« " + ext.Manifest.Name + " » relancée.");
+        else Toasts.Error(iso.LastError ?? "L'extension n'a pas pu redémarrer.");
+    }
+
+    private async Task Remove(InstalledExtension ext)
+    {
+        if (!await Dialogs.Confirm("Supprimer « " + ext.Manifest.Name + " »",
+                "L'extension est retirée du launcher. Ce qu'elle a installé dans tes serveurs (plugins, mods, réglages) n'est pas touché.",
+                "Supprimer")) return;
+        string id = ext.Manifest.Id;
+        bool restart = await Task.Run(() => Manager.Uninstall(id));
+        Toasts.Success(restart ? "Suppression au prochain démarrage." : "Extension supprimée.");
+    }
+
+    private async Task SaveCatalogUrl()
+    {
+        App.ExtensionCatalogUrl = string.IsNullOrWhiteSpace(catalogUrl) ? null : catalogUrl.Trim();
+        App.Save();
+        await Refresh(true);
+        Toasts.Success("Adresse du catalogue enregistrée.");
+    }
+}

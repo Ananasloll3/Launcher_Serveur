@@ -1,0 +1,233 @@
+@using System.Runtime.CompilerServices
+@inject IJSRuntime JS
+@inject ToastService Toasts
+@inject DialogService Dialogs
+
+<div class="console-tools">
+    <div class="quick">
+        @if (Can(RemoteRole.Moderator) && Summary.HasSay)
+        {
+            <button class="btn primary small" @onclick="Announce">📢 Annoncer</button>
+        }
+        @if (Can(RemoteRole.Moderator) && Details != null)
+        {
+            @foreach (var q in Details.QuickCommands)
+            {
+                var cmd = q.Command;
+                <button class="btn ghost small" title="@q.Command" disabled="@(!Summary.Alive)" @onclick="() => Send(cmd)">@q.Label</button>
+            }
+        }
+    </div>
+    <input class="input filter" placeholder="🔍 Filtrer la console… (Ctrl+F)" @bind="filter" @bind:event="oninput" @ref="filterEl" />
+    <label class="check small" title="Afficher les couleurs envoyées par le serveur"><input type="checkbox" @bind="colors" /> Couleurs</label>
+    <label class="check small"><input type="checkbox" @bind="autoScroll" /> Défilement auto</label>
+</div>
+
+<ConsoleView @ref="view" Lines="Lines" Version="Version" Filter="@filter" Colors="colors" AutoScroll="autoScroll" ResetKey="@(Host?.Id + "/" + ServerName)" />
+
+@if (Can(RemoteRole.Moderator))
+{
+    <div class="console-input">
+        @if (suggestions.Count > 0)
+        {
+            <div class="suggestions">
+                @for (int i = 0; i < suggestions.Count; i++)
+                {
+                    var sug = suggestions[i];
+                    int index = i;
+                    <button class="sug @(index == selected ? "selected" : "")" @onmousedown:preventDefault="true" @onclick="() => Accept(index)">
+                        <span class="mono">@sug.Display</span>
+                        @if (!string.IsNullOrEmpty(sug.Help)) { <span class="dim small">@sug.Help</span> }
+                    </button>
+                }
+                <div class="sug-help dim small">Tab : compléter · ↑↓ : choisir · Échap : fermer</div>
+            </div>
+        }
+        <input class="input" placeholder="@(!Summary.Alive ? "Le serveur est arrêté" : Details != null && Details.AllowedCommands.Count > 0 ? "Commandes autorisées : " + string.Join(", ", Details.AllowedCommands) : "Tape une commande (Tab : compléter, ↑/↓ : historique)")"
+               disabled="@(!Summary.Alive)" value="@command" @oninput="OnInput" @onkeydown="OnKey"
+               @onblur="() => suggestions.Clear()" @ref="inputEl" autocomplete="off" spellcheck="false" />
+        <button class="btn primary" disabled="@(!Summary.Alive)" @onclick="SendTyped">Envoyer</button>
+    </div>
+}
+
+@code {
+    [Parameter] public IServerHost Host { get; set; }
+    [Parameter] public string ServerName { get; set; }
+    [Parameter] public List<LineVm> Lines { get; set; }
+    [Parameter] public int Version { get; set; }
+    [Parameter] public DetailsVm Details { get; set; }
+    [Parameter] public ServerVm Summary { get; set; }
+
+    private ElementReference inputEl, filterEl;
+
+    public async Task FocusFilter()
+    {
+        try { await JS.InvokeVoidAsync("launcher.focus", filterEl); } catch { }
+    }
+    private string filter = "";
+    private string command = "";
+    private bool autoScroll = true;
+    private bool colors = true;
+    private readonly List<string> history = new List<string>();
+    private int historyIndex = -1;
+    private ConsoleView view;
+    private bool inputHooked;
+
+
+    [CascadingParameter(Name = "ServerRole")] public RemoteRole? ServerRole { get; set; }
+    private bool Can(RemoteRole r) => (ServerRole ?? Host.Role) >= r;
+
+    /// <summary>Met le focus dans la zone de commande (raccourci « / »).</summary>
+    public async Task FocusInput()
+    {
+        try { await JS.InvokeVoidAsync("launcher.focus", inputEl); } catch { }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Tab et ↑↓ servent à l'autocomplétion : le navigateur ne doit pas les utiliser (une seule fois)
+        if (!inputHooked && inputEl.Context != null)
+        {
+            inputHooked = true;
+            try { await JS.InvokeVoidAsync("launcher.hookCommandInput", inputEl); } catch { }
+        }
+    }
+
+    private async Task Send(string cmd)
+    {
+        try { await Host.CommandAsync(ServerName, cmd); }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    private async Task SendTyped()
+    {
+        string cmd = (command ?? "").Trim();
+        if (cmd.StartsWith("/")) cmd = cmd.Substring(1);
+        if (cmd.Length == 0) return;
+        if (history.Count == 0 || history[history.Count - 1] != cmd) history.Add(cmd);
+        historyIndex = -1;
+        command = "";
+        suggestions.Clear();
+        autoScroll = true;
+        await Send(cmd);
+    }
+
+    // ───────── Autocomplétion ─────────
+
+    private class Suggestion
+    {
+        public string Display;   // ce qui est affiché
+        public string Insert;    // texte de la commande une fois complétée
+        public string Help;
+    }
+
+    private List<Suggestion> suggestions = new List<Suggestion>();
+    private int selected;
+
+    private void OnInput(ChangeEventArgs e)
+    {
+        command = e.Value as string ?? "";
+        historyIndex = -1;
+        UpdateSuggestions();
+    }
+
+    private void UpdateSuggestions()
+    {
+        suggestions = new List<Suggestion>();
+        selected = 0;
+        string text = (command ?? "").TrimStart('/');
+        if (text.Length == 0 || Details == null) return;
+        var hints = Details.CommandHints ?? new List<CommandVm>();
+        var typed = text.Split(' ');
+        int wordIndex = typed.Length - 1;
+        string current = typed[wordIndex];
+        string prefix = string.Join(" ", typed.Take(wordIndex));
+
+        // Mots possibles à cette position, d'après les modèles qui commencent pareil
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var h in hints)
+        {
+            var parts = h.Command.Split(' ');
+            if (parts.Length <= wordIndex) continue;
+            bool same = true;
+            for (int i = 0; i < wordIndex; i++)
+            {
+                if (IsPlaceholder(parts[i])) continue;
+                if (!parts[i].Equals(typed[i], StringComparison.OrdinalIgnoreCase)) { same = false; break; }
+            }
+            if (!same) continue;
+            string word = parts[wordIndex];
+            if (word == "<joueur>")
+            {
+                foreach (string p in Summary.Players ?? new List<string>())
+                    if (p.StartsWith(current, StringComparison.OrdinalIgnoreCase) && seen.Add("@" + p))
+                        suggestions.Add(new Suggestion { Display = p, Insert = Join(prefix, p), Help = "joueur connecté" });
+                continue;
+            }
+            if (IsPlaceholder(word)) continue;
+            if (!word.StartsWith(current, StringComparison.OrdinalIgnoreCase)) continue;
+            // On complète tous les mots fixes qui suivent (« gamemode creative »), jusqu'au premier <paramètre>
+            var fixedWords = parts.Skip(wordIndex).TakeWhile(w => !IsPlaceholder(w)).ToList();
+            string insert = Join(prefix, string.Join(" ", fixedWords));
+            if (insert.Equals(text.TrimEnd(), StringComparison.OrdinalIgnoreCase) && fixedWords.Count == parts.Length - wordIndex) continue;
+            if (!seen.Add(insert)) continue;
+            suggestions.Add(new Suggestion
+            {
+                Display = wordIndex == 0 ? h.Command : string.Join(" ", parts.Skip(wordIndex)),
+                Insert = insert,
+                Help = h.Label,
+            });
+        }
+        if (suggestions.Count > 8) suggestions = suggestions.Take(8).ToList();
+        if (suggestions.Count == 1 && suggestions[0].Insert.Equals(text.TrimEnd(), StringComparison.OrdinalIgnoreCase)) suggestions.Clear();
+    }
+
+    private static bool IsPlaceholder(string w) => w.StartsWith("<") || w.StartsWith("[");
+    private static string Join(string prefix, string word) => prefix.Length == 0 ? word : prefix + " " + word;
+
+    private void Accept(int index)
+    {
+        if (index < 0 || index >= suggestions.Count) return;
+        command = suggestions[index].Insert + " ";
+        UpdateSuggestions();
+        var ignored = FocusInput();
+    }
+
+    private async Task OnKey(KeyboardEventArgs e)
+    {
+        bool open = suggestions.Count > 0;
+        if (e.Key == "Tab")
+        {
+            if (open) Accept(selected);
+            return;
+        }
+        if (e.Key == "Escape") { suggestions.Clear(); return; }
+        if (e.Key == "Enter")
+        {
+            await SendTyped();
+            return;
+        }
+        if (open && e.Key == "ArrowDown") { selected = (selected + 1) % suggestions.Count; return; }
+        if (open && e.Key == "ArrowUp") { selected = (selected - 1 + suggestions.Count) % suggestions.Count; return; }
+
+        if (e.Key == "ArrowUp" && history.Count > 0)
+        {
+            historyIndex = historyIndex < 0 ? history.Count - 1 : Math.Max(0, historyIndex - 1);
+            command = history[historyIndex];
+        }
+        else if (e.Key == "ArrowDown" && historyIndex >= 0)
+        {
+            historyIndex++;
+            if (historyIndex >= history.Count) { historyIndex = -1; command = ""; }
+            else command = history[historyIndex];
+        }
+    }
+
+    private async Task Announce()
+    {
+        string msg = await Dialogs.Prompt("Annonce", "Message envoyé à tous les joueurs :", "", "Envoyer");
+        if (string.IsNullOrWhiteSpace(msg)) return;
+        try { await Host.SayAsync(ServerName, msg.Trim()); Toasts.Success("Annonce envoyée."); }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+}

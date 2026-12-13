@@ -1,0 +1,301 @@
+@using Launcher_Serveur.Core.Games.Minecraft
+@inject ToastService Toasts
+@inject DialogService Dialogs
+@inject NativeService Native
+@inject AppState State
+@inject NavigationManager Nav
+
+<div class="@(InModal ? "stack" : "card stack")">
+    @if (!InModal)
+    {
+        <div class="card-title-row">
+            <h3>🕰 Retour dans le temps d'une zone</h3>
+        </div>
+        <span class="dim small">Une base détruite par un griefer ? Remets seulement ce coin du monde comme il était dans une sauvegarde. Le reste du monde ne bouge pas.</span>
+    }
+
+    @if (info == null) { <div class="dim">Chargement…</div> }
+    else if (info.Dimensions.Count == 0) { <div class="notice">Le monde de ce serveur n'a pas encore été créé : démarre-le une première fois.</div> }
+    else
+    {
+        <div class="form-grid">
+            @if (string.IsNullOrEmpty(Backup))
+            {
+                <div class="field">
+                    <label>Sauvegarde</label>
+                    @if (backups == null || backups.Count == 0) { <span class="dim small">Aucune sauvegarde pour l'instant.</span> }
+                    else
+                    {
+                        <select class="input" value="@backup" @onchange="e => { backup = (string)e.Value; preview = null; }">
+                            @foreach (var b in backups) { <option value="@b.Name">@b.Date</option> }
+                        </select>
+                    }
+                </div>
+            }
+            <div class="field">
+                <label>Dimension</label>
+                <select class="input" value="@dimension" @onchange="e => { dimension = (string)e.Value; preview = null; }">
+                    @foreach (var d in info.Dimensions) { <option value="@d.Id">@d.Label</option> }
+                </select>
+            </div>
+        </div>
+
+        <div class="segmented">
+            <button class="@(corners ? "" : "active")" @onclick="() => { corners = false; preview = null; }">Autour d'un point</button>
+            <button class="@(corners ? "active" : "")" @onclick="() => { corners = true; preview = null; }">Entre deux coins</button>
+        </div>
+
+        @if (!corners)
+        {
+            <div class="inline">
+                <span>Centre X</span><input class="input narrow" type="number" @bind="cx" @bind:after="Reset" />
+                <span>Z</span><input class="input narrow" type="number" @bind="cz" @bind:after="Reset" />
+                <span>Rayon</span><input class="input narrow" type="number" min="8" max="2048" step="8" @bind="radius" @bind:after="Reset" />
+                <span class="dim">blocs</span>
+            </div>
+        }
+        else
+        {
+            <div class="inline">
+                <span>Coin 1 : X</span><input class="input narrow" type="number" @bind="x1" @bind:after="Reset" />
+                <span>Z</span><input class="input narrow" type="number" @bind="z1" @bind:after="Reset" />
+            </div>
+            <div class="inline">
+                <span>Coin 2 : X</span><input class="input narrow" type="number" @bind="x2" @bind:after="Reset" />
+                <span>Z</span><input class="input narrow" type="number" @bind="z2" @bind:after="Reset" />
+            </div>
+        }
+
+        <div class="inline">
+            @if (Running)
+            {
+                <button class="btn ghost small" disabled="@loadingPlayers" @onclick="LoadPlayers">📍 Position d'un joueur</button>
+                @if (players != null && players.Count == 0) { <span class="dim small">Aucun joueur connecté.</span> }
+                @if (players != null)
+                {
+                    @foreach (var p in players)
+                    {
+                        var pl = p;
+                        <button class="btn ghost small" @onclick="() => UsePlayer(pl)"><span translate="no">@pl.Name</span> · @pl.X, @pl.Z</button>
+                    }
+                }
+            }
+            <span class="dim small grow">Les coordonnées s'affichent en jeu avec F3.</span>
+            @if (MapUrl != null)
+            {
+                <a class="btn ghost small" href="@MapUrl" target="_blank" rel="noopener" @onclick="OpenMap" @onclick:preventDefault="@(Native.IsDesktop && !State.IsWeb)">🗺 Ouvrir la carte du monde</a>
+            }
+        </div>
+        @if (MapUrl != null) { <span class="dim small">Sur la carte, passe la souris sur la base pour lire ses coordonnées.</span> }
+
+        <div class="btn-row">
+            <button class="btn" disabled="@(busy || string.IsNullOrEmpty(CurrentBackup))" @onclick="Preview">🔍 Voir la zone</button>
+            <button class="btn orange" disabled="@(busy || preview == null || preview.InBackup == 0)" @onclick="Restore">🕰 Restaurer cette zone</button>
+            @if (info.HasUndo)
+            {
+                <button class="btn ghost" disabled="@busy" @onclick="Undo">↶ Annuler la dernière restauration</button>
+            }
+        </div>
+
+        @if (preview != null)
+        {
+            <div class="zone-preview">
+                @if (preview.Grid != null)
+                {
+                    <div class="zone-grid">
+                        <span class="dim small">Nord ↑</span>
+                        @((MarkupString)GridSvg())
+                    </div>
+                }
+                <div class="stack">
+                    <b>@ChangedText</b>
+                    <span class="dim small">@SizeText</span>
+                    <div class="zone-legend">
+                        <span><i class="z-c"></i>Modifié depuis la sauvegarde</span>
+                        <span><i class="z-s"></i>Identique</span>
+                        <span><i class="z-n"></i>Apparu depuis (gardé tel quel)</span>
+                        <span><i class="z-b"></i>Effacé depuis (sera remis)</span>
+                    </div>
+                    @if (preview.InBackup == 0) { <div class="notice warn">Cette zone n'existait pas encore dans cette sauvegarde : il n'y a rien à remettre.</div> }
+                    else if (preview.Changed == 0) { <div class="notice">Rien n'a changé dans cette zone depuis la sauvegarde.</div> }
+                    <span class="dim small">Le terrain, les coffres et les entités de la zone reviennent comme avant. Les inventaires des joueurs ne changent pas.</span>
+                </div>
+            </div>
+        }
+    }
+</div>
+
+@code {
+    [Parameter] public IServerHost Host { get; set; }
+    [Parameter] public string ServerName { get; set; }
+    /// <summary>Sauvegarde imposée (ouvert depuis l'onglet Sauvegardes).</summary>
+    [Parameter] public string Backup { get; set; }
+    [Parameter] public bool Running { get; set; }
+    [Parameter] public bool InModal { get; set; }
+    [Parameter] public EventCallback Done { get; set; }
+
+    private WorldInfoVm info;
+    private List<BackupVm> backups;
+    private string backup;
+    private string dimension;
+    private bool corners;
+    private int cx, cz, radius = 48, x1, z1, x2, z2;
+    private ZonePreviewVm preview;
+    private List<PlayerPosVm> players;
+    private bool busy, loadingPlayers;
+
+    private string CurrentBackup => string.IsNullOrEmpty(Backup) ? backup : Backup;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadInfo();
+        if (string.IsNullOrEmpty(Backup))
+        {
+            try { backups = await Host.BackupsAsync(ServerName); } catch { backups = new List<BackupVm>(); }
+            backup = backups.FirstOrDefault()?.Name;
+        }
+    }
+
+    private async Task LoadInfo()
+    {
+        try
+        {
+            info = await Host.WorldInfoAsync(ServerName);
+            if (dimension == null || !info.Dimensions.Any(d => d.Id == dimension)) dimension = info.Dimensions.FirstOrDefault()?.Id;
+        }
+        catch (Exception ex) { Toasts.Error(ex); info = new WorldInfoVm(); }
+    }
+
+    private void Reset() { preview = null; }
+
+    private ZoneVm Zone()
+    {
+        if (corners) return new ZoneVm { Dimension = dimension, X1 = x1, Z1 = z1, X2 = x2, Z2 = z2 };
+        int r = Math.Clamp(radius, 1, 2048);
+        return new ZoneVm { Dimension = dimension, X1 = cx - r, Z1 = cz - r, X2 = cx + r, Z2 = cz + r };
+    }
+
+    private async Task LoadPlayers()
+    {
+        loadingPlayers = true;
+        try { players = await Host.PlayerPositionsAsync(ServerName); }
+        catch (Exception ex) { Toasts.Error(ex); }
+        loadingPlayers = false;
+    }
+
+    private void UsePlayer(PlayerPosVm p)
+    {
+        corners = false;
+        cx = p.X;
+        cz = p.Z;
+        if (!string.IsNullOrEmpty(p.Dimension) && info.Dimensions.Any(d => d.Id == p.Dimension)) dimension = p.Dimension;
+        preview = null;
+    }
+
+    private async Task Preview()
+    {
+        busy = true;
+        try { preview = await Host.ZonePreviewAsync(ServerName, CurrentBackup, Zone()); }
+        catch (Exception ex) { Toasts.Error(ex); preview = null; }
+        busy = false;
+    }
+
+    private async Task Restore()
+    {
+        string msg = Running
+            ? "Le serveur va être arrêté (les joueurs sont prévenus 10 secondes avant), la zone remise comme dans la sauvegarde, puis le serveur relancé. Tu pourras annuler ensuite."
+            : "La zone va être remise comme dans la sauvegarde. Tu pourras annuler ensuite.";
+        if (!await Dialogs.Confirm("Restaurer cette zone ?", msg, "Restaurer")) return;
+        busy = true;
+        StateHasChanged();
+        try
+        {
+            string result = await Host.ZoneRestoreAsync(ServerName, CurrentBackup, Zone());
+            Toasts.Success(result);
+            preview = null;
+            await LoadInfo();
+            await Done.InvokeAsync();
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+        busy = false;
+    }
+
+    private async Task Undo()
+    {
+        string msg = Running
+            ? "La zone restaurée le " + info.UndoDate + " revient comme elle était juste avant. Le serveur est arrêté puis relancé."
+            : "La zone restaurée le " + info.UndoDate + " revient comme elle était juste avant.";
+        if (!await Dialogs.Confirm("Annuler la dernière restauration ?", msg, "Annuler la restauration")) return;
+        busy = true;
+        StateHasChanged();
+        try
+        {
+            Toasts.Success(await Host.ZoneUndoAsync(ServerName));
+            preview = null;
+            await LoadInfo();
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+        busy = false;
+    }
+
+    private string ChangedText => preview.Changed == 0 ? "Aucun chunk modifié depuis la sauvegarde du " + preview.BackupDate + "."
+        : preview.Changed == 1 ? "1 chunk modifié depuis la sauvegarde du " + preview.BackupDate + "."
+        : preview.Changed + " chunks modifiés depuis la sauvegarde du " + preview.BackupDate + ".";
+    private string SizeText => preview.Chunks == 1 ? "La zone fait 1 chunk (16 × 16 blocs)." : "La zone fait " + preview.Chunks + " chunks.";
+
+    private string MapUrl
+    {
+        get
+        {
+            if (info == null || info.MapPort <= 0) return null;
+            string host;
+            if (State.IsWeb) host = new Uri(Nav.BaseUri).Host;
+            else if (!Host.IsRemote) host = "localhost";
+            else return null;
+            if (host.Contains(':')) host = "[" + host + "]";
+            string url = "http://" + host + ":" + info.MapPort + "/";
+            var z = Zone();
+            var dim = info.Dimensions.FirstOrDefault(d => d.Id == dimension);
+            // squaremap ouvre le monde normal par défaut : on le centre sur la zone
+            if (info.MapKind != "bluemap" && dim != null && dim.Kind == "overworld")
+                url += "?zoom=3&x=" + (z.X1 + z.X2) / 2 + "&z=" + (z.Z1 + z.Z2) / 2;
+            return url;
+        }
+    }
+
+    private void OpenMap()
+    {
+        if (Native.IsDesktop && !State.IsWeb && MapUrl != null) Native.Open(MapUrl);
+    }
+
+    private string GridSvg()
+    {
+        int h = preview.Grid.Count, w = h > 0 ? preview.Grid[0].Length : 0;
+        if (w == 0) return "";
+        int cell = Math.Max(3, Math.Min(22, 360 / Math.Max(w, h)));
+        var sb = new System.Text.StringBuilder();
+        sb.Append("<svg width=\"").Append(w * cell).Append("\" height=\"").Append(h * cell).Append("\" class=\"zone-svg\">");
+        for (int r = 0; r < h; r++)
+        {
+            string row = preview.Grid[r];
+            int start = 0;
+            while (start < w)
+            {
+                char c = row[start];
+                int end = start;
+                while (end + 1 < w && row[end + 1] == c) end++;
+                if (c != '.')
+                    sb.Append("<rect x=\"").Append(start * cell).Append("\" y=\"").Append(r * cell).Append("\" width=\"").Append((end - start + 1) * cell)
+                      .Append("\" height=\"").Append(cell).Append("\" class=\"z-").Append(c).Append("\"/>");
+                start = end + 1;
+            }
+        }
+        if (cell >= 6)
+        {
+            for (int i = 1; i < w; i++) sb.Append("<line x1=\"").Append(i * cell).Append("\" y1=\"0\" x2=\"").Append(i * cell).Append("\" y2=\"").Append(h * cell).Append("\" class=\"z-line\"/>");
+            for (int i = 1; i < h; i++) sb.Append("<line x1=\"0\" y1=\"").Append(i * cell).Append("\" x2=\"").Append(w * cell).Append("\" y2=\"").Append(i * cell).Append("\" class=\"z-line\"/>");
+        }
+        sb.Append("</svg>");
+        return sb.ToString();
+    }
+}

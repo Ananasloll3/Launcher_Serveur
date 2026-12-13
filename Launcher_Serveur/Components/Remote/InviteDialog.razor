@@ -1,0 +1,163 @@
+@* Choix du nom, du rôle et des droits serveur par serveur (invitation ou modification des droits) *@
+<Modal Title="@Title" OnClose="Cancel">
+    <ChildContent>
+        <div class="field">
+            <label>Nom de la personne</label>
+            <input class="input" @bind="name" disabled="@(!NameEditable)" />
+        </div>
+        <div class="field">
+            <label>Rôle principal</label>
+            <select class="input" @bind="roleText">
+                @foreach (var r in Roles.All)
+                {
+                    <option value="@r">@Roles.Label(r)</option>
+                }
+            </select>
+            <span class="notice">@Roles.Description(Roles.Parse(roleText))</span>
+        </div>
+
+        @if (Roles.Parse(roleText) == RemoteRole.Owner)
+        {
+            <div class="notice warn">Un Propriétaire a tous les droits sur tous les serveurs.</div>
+        }
+        else
+        {
+            <div class="field">
+                <label>Droits serveur par serveur</label>
+                @if (ServerNames.Count == 0) { <span class="dim small">Aucun serveur pour l'instant.</span> }
+                <div class="rights-table">
+                    @foreach (var s in ServerNames)
+                    {
+                        var server = s;
+                        <div class="rights-row">
+                            <span class="ellipsis" title="@server">@server</span>
+                            <select class="input @(Choice(server) == "None" ? "no-access" : Choice(server) == Main ? "" : "custom")" value="@Choice(server)" @onchange="e => choices[server] = (string)e.Value">
+                                <option value="@Main">@Roles.Label(Roles.Parse(roleText)) (rôle principal)</option>
+                                <option value="None">Pas d'accès</option>
+                                @foreach (var r in new[] { RemoteRole.Viewer, RemoteRole.Moderator, RemoteRole.Admin })
+                                {
+                                    if (r != Roles.Parse(roleText)) { <option value="@r">@Roles.Label(r)</option> }
+                                }
+                            </select>
+                        </div>
+                    }
+                    <div class="rights-row future">
+                        <span>Serveurs ajoutés plus tard</span>
+                        <select class="input" @bind="futureText">
+                            <option value="main">@Roles.Label(Roles.Parse(roleText)) (rôle principal)</option>
+                            <option value="none">Pas d'accès</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="btn-row">
+                    <button class="btn ghost small" @onclick="AllMain">Tout en rôle principal</button>
+                    <button class="btn ghost small" @onclick="AllNone">Aucun accès</button>
+                </div>
+            </div>
+
+            <div class="field">
+                <label>Commandes de console autorisées (facultatif)</label>
+                <input class="input mono" @bind="commandsText" placeholder="ex : say, kick, tp, whitelist add" />
+                <span class="help">Laisse vide pour autoriser toutes les commandes permises par le rôle. Sinon, seules ces commandes passent (séparées par des virgules) :
+                    « whitelist add » autorise « whitelist add Steve » mais pas « whitelist remove ».</span>
+            </div>
+        }
+        @if (error != null) { <div class="notice error">@error</div> }
+    </ChildContent>
+    <Actions>
+        <button class="btn ghost" @onclick="Cancel">Annuler</button>
+        <button class="btn green" @onclick="Save">Valider</button>
+    </Actions>
+</Modal>
+
+@code {
+    public class Result
+    {
+        public string Name;
+        public RemoteRole Role;
+        public bool AllServers;
+        public List<string> Servers;
+        public Dictionary<string, string> ServerRoles;
+        public List<string> AllowedCommands;
+    }
+
+    private const string Main = "main";
+
+    [Parameter] public string Title { get; set; } = "Inviter quelqu'un";
+    [Parameter] public List<string> ServerNames { get; set; } = new List<string>();
+    [Parameter] public string InitialName { get; set; } = "";
+    [Parameter] public RemoteRole InitialRole { get; set; } = RemoteRole.Moderator;
+    [Parameter] public bool InitialAll { get; set; } = true;
+    [Parameter] public List<string> InitialServers { get; set; }
+    [Parameter] public Dictionary<string, string> InitialServerRoles { get; set; }
+    [Parameter] public List<string> InitialCommands { get; set; }
+    [Parameter] public bool NameEditable { get; set; } = true;
+    [Parameter] public EventCallback<Result> OnSave { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    private string name, roleText, error, futureText, commandsText;
+    // Choix par serveur : « main », « None », « Viewer », « Moderator », « Admin »
+    private readonly Dictionary<string, string> choices = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+    protected override void OnInitialized()
+    {
+        name = InitialName;
+        roleText = InitialRole.ToString();
+        futureText = InitialAll ? "main" : "none";
+        commandsText = string.Join(", ", InitialCommands ?? new List<string>());
+        var listed = new HashSet<string>(InitialServers ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+        foreach (var s in ServerNames)
+        {
+            string specific = InitialServerRoles?.Where(kv => kv.Key.Equals(s, StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Value).FirstOrDefault();
+            choices[s] = specific ?? (InitialAll || listed.Contains(s) ? Main : "None");
+        }
+    }
+
+    private string Choice(string server)
+    {
+        string c;
+        if (!choices.TryGetValue(server, out c)) c = Main;
+        // Un rôle identique au rôle principal revient à « rôle principal »
+        return c == roleText ? Main : c;
+    }
+
+    private void AllMain() { foreach (var s in ServerNames) choices[s] = Main; futureText = "main"; }
+    private void AllNone() { foreach (var s in ServerNames) choices[s] = "None"; futureText = "none"; }
+
+    private Task Cancel() => OnCancel.InvokeAsync();
+
+    private async Task Save()
+    {
+        if (string.IsNullOrWhiteSpace(name)) { error = "Indique un nom."; return; }
+        var role = Roles.Parse(roleText);
+        bool all = futureText == "main";
+        var servers = new List<string>();
+        var specific = new Dictionary<string, string>();
+        if (role != RemoteRole.Owner)
+        {
+            foreach (var s in ServerNames)
+            {
+                string c = Choice(s);
+                if (c == Main) { if (!all) servers.Add(s); }
+                else if (c == "None") { if (all) specific[s] = RemoteUser.NoAccess; }
+                else specific[s] = c;
+            }
+            if (!all && servers.Count == 0 && !specific.Values.Any(v => v != RemoteUser.NoAccess))
+            {
+                error = "Donne accès à au moins un serveur.";
+                return;
+            }
+        }
+        var commands = (commandsText ?? "").Split(new[] { ',', ';', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(c => c.Trim().TrimStart('/')).Where(c => c.Length > 0).ToList();
+        await OnSave.InvokeAsync(new Result
+        {
+            Name = name.Trim(),
+            Role = role,
+            AllServers = role == RemoteRole.Owner || all,
+            Servers = servers,
+            ServerRoles = specific,
+            AllowedCommands = role == RemoteRole.Owner ? new List<string>() : commands,
+        });
+    }
+}

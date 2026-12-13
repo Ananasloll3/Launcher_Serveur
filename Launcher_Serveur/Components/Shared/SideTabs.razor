@@ -1,0 +1,41 @@
+@* Page avec onglets à gauche (Paramètres, Partager mes serveurs, Extensions…) : en-tête de l'onglet ouvert puis son contenu *@
+
+<div class="settings">
+    <nav class="settings-nav">
+        @foreach (var t in Tabs)
+        {
+            var tab = t;
+            <button class="settings-tab @(Current.Id == tab.Id ? "active" : "")" @onclick="() => Select(tab.Id)">
+                <span class="ico">@tab.Icon</span>
+                <span class="txt"><span class="name">@tab.Name</span><span class="sub">@tab.Sub</span></span>
+                @if (!string.IsNullOrEmpty(tab.Badge)) { <span class="tab-count">@tab.Badge</span> }
+            </button>
+        }
+    </nav>
+
+    <div class="settings-body">
+        <div class="settings-head">
+            <span class="ico">@Current.Icon</span>
+            <div class="grow">
+                <h1>@Current.Name</h1>
+                <p class="dim">@Current.Description</p>
+            </div>
+            @if (Actions != null) { <div class="btn-row">@Actions</div> }
+        </div>
+        @ChildContent
+    </div>
+</div>
+
+@code {
+    [Parameter] public List<SideTab> Tabs { get; set; } = new List<SideTab>();
+    /// <summary>Onglet ouvert (id).</summary>
+    [Parameter] public string Active { get; set; }
+    [Parameter] public EventCallback<string> ActiveChanged { get; set; }
+    /// <summary>Boutons à droite de l'en-tête.</summary>
+    [Parameter] public RenderFragment Actions { get; set; }
+    [Parameter] public RenderFragment ChildContent { get; set; }
+
+    private SideTab Current => Tabs.FirstOrDefault(t => t.Id == Active) ?? Tabs.FirstOrDefault() ?? new SideTab();
+
+    private Task Select(string id) => ActiveChanged.InvokeAsync(id);
+}

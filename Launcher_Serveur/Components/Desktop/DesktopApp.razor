@@ -1,0 +1,13 @@
+@* Interface complète du launcher, dans la fenêtre du launcher (servie par le moteur) *@
+@inject DesktopSession Session
+
+<Launcher_Serveur.Components.Layout.Shell />
+
+@code {
+    [Parameter] public string ClientId { get; set; }
+
+    protected override void OnInitialized()
+    {
+        Session.ClientId = string.IsNullOrWhiteSpace(ClientId) ? null : ClientId;
+    }
+}

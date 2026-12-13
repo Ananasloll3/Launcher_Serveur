@@ -1,0 +1,238 @@
+@* Réglages de l'interface web (page « Partager mes serveurs ») *@
+@implements IDisposable
+@inject AppSettings App
+@inject WebInterface Web
+@inject RemoteHost RemoteHost
+@inject NativeService Native
+@inject ToastService Toasts
+@inject DialogService Dialogs
+
+<div class="card stack">
+    <div class="card-title">
+        <h3 class="grow">🌍 Interface web (navigateur, téléphone)</h3>
+    </div>
+    <div class="inline">
+        @* Version sans écran : l'interface web est la seule interface, elle reste toujours activée *@
+        @if (!Web.FullUi) { <label class="switch"><input type="checkbox" checked="@Web.IsRunning" disabled="@busy" @onchange="Toggle" /> Activer l'interface web</label> }
+        @if (Web.IsRunning) { <span class="badge online">● En ligne sur le port @Web.Port</span> }
+    </div>
+    <div class="dim small">
+        Administre tes serveurs depuis n'importe quel navigateur, sans installer le launcher : téléphone, tablette, PC d'un ami…
+        La connexion se fait avec un code d'accès (les mêmes codes et les mêmes rôles que l'accès à distance), et tout est chiffré.
+    </div>
+
+    <div class="twofa-setting">
+        <label class="switch"><input type="checkbox" checked="@App.WebTwoFactorRequired" @onchange="ToggleTwoFactor" /> <span>🔐 Double authentification pour les Admin et Propriétaires</span></label>
+        <span class="help">Recommandé : en plus de son code d'accès, la personne tape un code à 6 chiffres de son téléphone (Google Authenticator, Microsoft Authenticator…).
+            Un Admin peut installer des plugins ou des mods, qui peuvent faire tourner n'importe quel programme sur cette machine : un code volé ne suffit plus.
+            Elle se met en place toute seule à la prochaine connexion de chaque Admin.</span>
+    </div>
+
+    <div class="form-grid">
+        <div class="field">
+            <label>Port</label>
+            <input class="input" type="number" min="1024" max="65535" @bind="port" disabled="@Web.IsRunning" />
+            @if (Web.FullUi) { <span class="help">Pour le changer : « lsrv port &lt;numéro&gt; » dans le terminal, puis redémarre lsrv.</span> }
+        </div>
+    </div>
+    <div class="btn-row">
+        @if (Os.Windows) { <button class="btn ghost" @onclick="Firewall">🛡 Autoriser dans le pare-feu Windows</button> }
+        <button class="btn ghost" disabled="@upnpBusy" @onclick="Upnp">📡 Ouvrir le port sur la box (UPnP)</button>
+    </div>
+
+    @if (Web.IsRunning)
+    {
+        <div class="field">
+            <label>Adresses à ouvrir dans le navigateur</label>
+            <div class="list">
+                @foreach (var a in addresses)
+                {
+                    var url = a.Value;
+                    <div class="row">
+                        <span class="badge">@a.Key</span>
+                        <div class="main-col"><span class="mono">@url</span><span class="dim small">@Explain(a.Key)</span></div>
+                        <button class="btn ghost small" @onclick="() => Copy(url)">Copier</button>
+                        <button class="btn ghost small" @onclick="() => Native.Open(url)">Ouvrir</button>
+                    </div>
+                }
+            </div>
+        </div>
+
+        <div class="field">
+            <label>Mon lien personnel (pour mon téléphone)</label>
+            @if (Web.FullUi)
+            {
+                @* Un nouveau lien déconnecterait ce navigateur : il se crée depuis le terminal *@
+                <span class="help">Tape « lsrv link » dans le terminal du serveur : le lien et son QR code s'affichent. Un nouveau lien remplace le précédent.</span>
+            }
+            else if (ownerLink == null)
+            {
+                <div class="inline">
+                    <select class="input" @bind="linkHost">
+                        @foreach (var a in hosts) { <option value="@a.Value">@a.Key — @a.Value</option> }
+                    </select>
+                    <button class="btn primary" @onclick="MakeOwnerLink">Créer mon lien + QR code</button>
+                </div>
+                <span class="help">Scanne le QR code avec ton téléphone : tu es connecté directement, avec tous les droits. Un nouveau lien remplace le précédent.</span>
+            }
+            else
+            {
+                <div class="web-link">
+                    <div class="qr">@((MarkupString)qrSvg)</div>
+                    <div class="grow stack" style="gap:8px">
+                        <div class="link-box">@ownerLink</div>
+                        <div class="btn-row">
+                            <button class="btn ghost small" @onclick="() => Copy(ownerLink)">Copier le lien</button>
+                            <button class="btn ghost small" @onclick="() => { ownerLink = null; qrSvg = null; }">Masquer</button>
+                        </div>
+                        <div class="notice warn">Ce lien donne <b>tous les droits</b> sur tes serveurs : garde-le pour toi.</div>
+                    </div>
+                </div>
+            }
+        </div>
+
+        <div class="notice">
+            <b>La première fois</b>, le navigateur affiche « Votre connexion n'est pas privée » : c'est normal, le certificat de sécurité a été créé par ton launcher.
+            Clique sur « Paramètres avancés » puis « Continuer vers le site ». La connexion reste chiffrée.
+            <br /><span class="small">Empreinte du certificat : <span class="mono">@Short(RemoteHost.Fingerprint)</span></span>
+        </div>
+        <div class="dim small">
+            Pour tes amis : invite-les plus bas (« Inviter quelqu'un »). Leur code marche dans le launcher <b>et</b> sur cette page web :
+            ils ouvrent l'adresse et collent le code. Depuis Internet, il faut ouvrir le port @Web.Port sur ta box (bouton UPnP) ou passer par Hamachi / Tailscale.
+        </div>
+    }
+    else if (!string.IsNullOrEmpty(Web.LastError))
+    {
+        <div class="notice error">Impossible de démarrer l'interface web : @Web.LastError</div>
+    }
+</div>
+
+@code {
+    private async Task ToggleTwoFactor(ChangeEventArgs e)
+    {
+        bool on = e.Value is bool b && b;
+        if (!on && !await Dialogs.Confirm("Désactiver la double authentification",
+                "Les Admin et Propriétaires se connecteront à l'interface web avec leur seul code d'accès. Si ce code est volé, la personne pourra faire tourner des programmes sur cette machine (via un plugin ou un mod).",
+                "Désactiver quand même", true))
+        {
+            StateHasChanged();
+            return;
+        }
+        App.WebTwoFactorRequired = on;
+        App.Save();
+        RemoteHost.Log(on ? "Double authentification activée pour les Admin et Propriétaires de l'interface web." : "Double authentification désactivée pour l'interface web.");
+        Toasts.Success(on ? "Double authentification activée : elle sera demandée à la prochaine connexion." : "Double authentification désactivée.");
+    }
+
+    private int port;
+    private bool busy, upnpBusy;
+    private List<KeyValuePair<string, string>> addresses = new List<KeyValuePair<string, string>>();
+    private List<KeyValuePair<string, string>> hosts = new List<KeyValuePair<string, string>>();
+    private string linkHost, ownerLink, qrSvg;
+
+    protected override async Task OnInitializedAsync()
+    {
+        port = Web.IsRunning ? Web.Port : App.WebPort;
+        Web.StateChanged += OnWebChanged;
+        await LoadAddresses();
+    }
+
+    public void Dispose() => Web.StateChanged -= OnWebChanged;
+    private void OnWebChanged() => InvokeAsync(StateHasChanged);
+
+    private async Task LoadAddresses()
+    {
+        var list = new List<KeyValuePair<string, string>>();
+        var hostList = new List<KeyValuePair<string, string>>();
+        // Adresse avec un vrai certificat (Let's Encrypt) : en premier, c'est la plus simple à utiliser
+        if (Web.PublicDomain != null)
+        {
+            list.Add(new KeyValuePair<string, string>("Adresse internet", Web.Url(Web.PublicDomain)));
+            hostList.Add(new KeyValuePair<string, string>("Adresse internet", Web.PublicDomain));
+        }
+        foreach (var a in ConnectionMethods.GetLocalAddresses())
+        {
+            list.Add(new KeyValuePair<string, string>(a.Method, Web.Url(a.Address)));
+            hostList.Add(new KeyValuePair<string, string>(a.Method, a.Address));
+        }
+        string pub = await Network.GetPublicIpAsync();
+        if (pub != null)
+        {
+            list.Add(new KeyValuePair<string, string>("Internet", Web.Url(pub)));
+            hostList.Add(new KeyValuePair<string, string>("Internet", pub));
+        }
+        addresses = list;
+        hosts = hostList;
+        if (linkHost == null && hosts.Count > 0) linkHost = hosts[0].Value;
+    }
+
+    private static string Explain(string method)
+    {
+        switch (method)
+        {
+            case ConnectionMethods.Lan: return "Depuis un appareil connecté à la même box (téléphone en Wi-Fi…).";
+            case "Internet": return "Depuis n'importe où, si le port est ouvert sur la box.";
+            case "Adresse internet": return "Depuis n'importe où, sans avertissement du navigateur (vrai certificat). Le port doit être ouvert sur la box.";
+            case "Hamachi": case "Radmin VPN": case "ZeroTier": case "Tailscale": return "Depuis un appareil connecté au même réseau " + method + ".";
+            default: return "";
+        }
+    }
+
+    private async Task Toggle(ChangeEventArgs e)
+    {
+        busy = true;
+        try
+        {
+            if ((bool)e.Value)
+            {
+                App.WebPort = Math.Max(1024, Math.Min(65535, port));
+                if (!await Web.StartAsync(App.WebPort)) { Toasts.Error("Impossible d'activer l'interface web : " + Web.LastError); return; }
+                App.WebEnabled = true;
+                Toasts.Success("Interface web activée.");
+                await LoadAddresses();
+            }
+            else
+            {
+                await Web.StopAsync();
+                App.WebEnabled = false;
+                ownerLink = null;
+            }
+            App.Save();
+        }
+        finally { busy = false; }
+    }
+
+    private void MakeOwnerLink()
+    {
+        if (string.IsNullOrEmpty(linkHost)) return;
+        ownerLink = Web.CreateOwnerLink(linkHost);
+        using (var gen = new QRCoder.QRCodeGenerator())
+        using (var data = gen.CreateQrCode(ownerLink, QRCoder.QRCodeGenerator.ECCLevel.M))
+            qrSvg = new QRCoder.SvgQRCode(data).GetGraphic(4);
+    }
+
+    private void Copy(string text)
+    {
+        if (Native.Copy(text)) Toasts.Success("Copié.");
+    }
+
+    private void Firewall()
+    {
+        string err = ConnectionMethods.AddFirewallRule(port, "TCP", "Launcher de serveurs - interface web (" + port + ")");
+        if (err == null) Toasts.Success("Le port " + port + " est autorisé dans le pare-feu."); else Toasts.Error(err);
+    }
+
+    private async Task Upnp()
+    {
+        upnpBusy = true;
+        string err = await ConnectionMethods.OpenPortUpnpAsync(port, "TCP", "Launcher de serveurs (web)");
+        upnpBusy = false;
+        if (err == null) Toasts.Success("Le port " + port + " est ouvert sur la box : l'adresse « Internet » devrait marcher.");
+        else Toasts.Error(err);
+    }
+
+    private static string Short(string fingerprint)
+    {
+        return string.IsNullOrEmpty(fingerprint) || fingerprint.Length < 16 ? fingerprint : fingerprint.Substring(0, 23) + "…";
+    }
+}

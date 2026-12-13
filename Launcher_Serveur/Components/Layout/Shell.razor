@@ -1,0 +1,123 @@
+@implements IDisposable
+@inject AppState State
+@inject ShortcutService Shortcuts
+@inject IJSRuntime JS
+@inject IServiceProvider Services
+
+@if (ThemeCss != null) { @((MarkupString)("<style>" + ThemeCss + "</style>")) }
+<div class="shell @(State.SidebarOpen ? "sidebar-open" : "")">
+    <Sidebar />
+    <div class="backdrop" @onclick="() => State.ToggleSidebar(false)"></div>
+
+    <div class="main">
+        <TopBar />
+        <UpdateBanner />
+        <SafeBoundary Context="@(State.View + "|" + State.SelectedServer)">
+        @switch (State.View)
+        {
+            case View.Server:
+                @if (State.SelectedHost != null && State.SelectedServer != null)
+                {
+                    <div class="content">
+                        <ServerPage Host="State.SelectedHost" ServerName="@State.SelectedServer" />
+                    </div>
+                }
+                break;
+            case View.Settings:
+                <div class="content"><SettingsPage /></div>
+                break;
+            case View.NewServer:
+                <div class="content"><NewServerPage /></div>
+                break;
+            case View.Share:
+                <div class="content"><SharePage /></div>
+                break;
+            case View.Extensions:
+                <div class="content"><ExtensionsPage /></div>
+                break;
+            case View.Friends:
+                <div class="content"><FriendsPage /></div>
+                break;
+            case View.Users:
+                <div class="content">
+                    <div class="page-wrap">
+                        <PageHeader Icon="👥" Title="Gérer les accès" Description="@UsersDescription" />
+                        <UsersPanel Host="State.SelectedHost ?? State.Local" />
+                    </div>
+                </div>
+                break;
+            default:
+                <div class="content"><HomePage /></div>
+                break;
+        }
+        </SafeBoundary>
+    </div>
+
+    <CommandPalette />
+    <DialogHost />
+    <ToastHost />
+</div>
+
+@code {
+    private Launcher_Serveur.Core.Extensions.ExtensionManager extensions;
+    /// <summary>Thème choisi (extension « thème »), appliqué par-dessus le style du launcher.</summary>
+    private string ThemeCss => extensions?.ThemeCss();
+    private void OnExtensionsChanged() { InvokeAsync(StateHasChanged); }
+
+    private string UsersDescription => "Qui peut se connecter à « " + (State.SelectedHost ?? (IServerHost)State.Local).Title + " » et ce que chacun a le droit de faire.";
+
+    private ConnectionManager connections;
+    [Inject] private ToastService Toasts { get; set; }
+    private void OnNotice(string text, string level) { InvokeAsync(() => Toasts.Show(text, level)); }
+
+    protected override void OnInitialized()
+    {
+        connections = Services.GetService(typeof(ConnectionManager)) as ConnectionManager;
+        if (connections != null) connections.Notice += OnNotice;
+        State.Changed += OnChanged;
+        Shortcuts.Pressed += OnShortcut;
+        extensions = Services.GetService(typeof(Launcher_Serveur.Core.Extensions.ExtensionManager)) as Launcher_Serveur.Core.Extensions.ExtensionManager;
+        if (extensions != null) extensions.Changed += OnExtensionsChanged;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try { await JS.InvokeVoidAsync("launcher.registerShortcuts", Shortcuts.Reference, ShortcutService.HandledKeys()); } catch { }
+    }
+
+    private void OnShortcut(string keys)
+    {
+        InvokeAsync(() =>
+        {
+            switch (keys)
+            {
+                case "ctrl+n": State.Show(View.NewServer); break;
+                case "ctrl+,": State.Show(View.Settings); break;
+                case "ctrl+h": State.Show(View.Home); break;
+                case "alt+arrowdown": MoveServer(1); break;
+                case "alt+arrowup": MoveServer(-1); break;
+            }
+        });
+    }
+
+    // Serveur suivant / précédent, tous PC confondus
+    private void MoveServer(int delta)
+    {
+        var list = State.Hosts.SelectMany(h => h.Servers.Select(s => new { Host = h, s.Name })).ToList();
+        if (list.Count == 0) return;
+        int i = list.FindIndex(x => x.Host == State.SelectedHost && x.Name == State.SelectedServer);
+        int next = i < 0 ? (delta > 0 ? 0 : list.Count - 1) : (i + delta + list.Count) % list.Count;
+        State.SelectServer(list[next].Host, list[next].Name);
+    }
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        if (connections != null) connections.Notice -= OnNotice;
+        State.Changed -= OnChanged;
+        Shortcuts.Pressed -= OnShortcut;
+        if (extensions != null) extensions.Changed -= OnExtensionsChanged;
+    }
+}

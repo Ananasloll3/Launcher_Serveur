@@ -1,0 +1,196 @@
+@using Launcher_Serveur.Core.Games.Minecraft
+@inject ToastService Toasts
+@inject NativeService Native
+@inject AppState State
+
+<Modal Title="@TitleText" Wide="true" OnClose="Close">
+    <ChildContent>
+        <div class="upgrade-body">
+            @if (report == null)
+            {
+                <div class="dim">@CheckingText</div>
+            }
+            else
+            {
+                @if (report.Error != null)
+                {
+                    <div class="notice warn">@report.Error</div>
+                }
+                else if (report.Supported && report.Items.Count > 0)
+                {
+                    <div class="compat-head @(Problems == 0 ? "ok" : "warn")">
+                        <span class="compat-ico">@(Problems == 0 ? "✓" : "⚠")</span>
+                        <div>
+                            <b>@HeadText</b>
+                            <div class="dim small">@SubText</div>
+                        </div>
+                    </div>
+
+                    @if (report.Count("none") > 0)
+                    {
+                        <div class="compat-group">
+                            <div class="compat-title">@NoneTitle</div>
+                            <div class="dim small">@NoneHelp</div>
+                            @foreach (var i in report.Items.Where(i => i.Status == "none")) { @Row(i, true) }
+                        </div>
+                    }
+                    @if (report.Count("manual") > 0)
+                    {
+                        <div class="compat-group">
+                            <div class="compat-title">À vérifier toi-même</div>
+                            <div class="dim small">Ces fichiers ne viennent pas de Modrinth (ajoutés à la main, ou depuis Hangar, SpigotMC, CurseForge) : le launcher ne peut pas savoir s'ils sont compatibles.</div>
+                            @foreach (var i in report.Items.Where(i => i.Status == "manual")) { @Row(i, true) }
+                        </div>
+                    }
+                    @if (report.Count("update") > 0)
+                    {
+                        <details class="compat-group fold-lite" open="@(report.Count("update") <= 4)">
+                            <summary class="compat-title">@UpdateTitle</summary>
+                            @foreach (var i in report.Items.Where(i => i.Status == "update")) { @Row(i, false) }
+                        </details>
+                        <label class="check"><input type="checkbox" @bind="plan.UpdateAddons" /> @UpdateCheckText</label>
+                    }
+                    @if (report.Count("ok") > 0)
+                    {
+                        <details class="compat-group fold-lite">
+                            <summary class="compat-title">@OkTitle</summary>
+                            @foreach (var i in report.Items.Where(i => i.Status == "ok")) { @Row(i, false) }
+                        </details>
+                    }
+                }
+
+                <div class="stack-tight">
+                    @foreach (var line in Messages) { <span class="dim small">@line</span> }
+                </div>
+            }
+        </div>
+    </ChildContent>
+    <Actions>
+        <button class="btn ghost" @onclick="Close">Annuler</button>
+        <button class="btn primary" disabled="@(report == null || starting)" @onclick="Start">Mettre à jour</button>
+    </Actions>
+</Modal>
+
+@code {
+    [Parameter] public IServerHost Host { get; set; }
+    [Parameter] public string ServerName { get; set; }
+    [Parameter] public string Version { get; set; }
+    [Parameter] public bool IsTest { get; set; }
+    [Parameter] public bool Running { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback OnStarted { get; set; }
+
+    private CompatReportVm report;
+    private readonly AddonPlanVm plan = new AddonPlanVm();
+    private bool starting;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try { report = await Host.AddonCompatAsync(ServerName, Version); }
+        catch (Exception ex) { report = new CompatReportVm { Target = Version, Error = ex.Message }; }
+        foreach (var i in report.Items.Where(i => i.Status == "none" || i.Status == "manual"))
+            plan.Actions[i.FileName] = i.DefaultAction ?? "keep";
+    }
+
+    private bool Plugins => report?.Kind == "plugin";
+    private int Problems => report.Count("none");
+
+    private RenderFragment Row(CompatItemVm i, bool choice) => __builder =>
+    {
+        var item = i;
+        <div class="compat-row">
+            @if (!string.IsNullOrEmpty(i.IconUrl)) { <img class="compat-icon" src="@i.IconUrl" alt="" /> }
+            else { <span class="compat-icon letter">@(string.IsNullOrEmpty(i.Title) ? "?" : i.Title.Substring(0, 1).ToUpperInvariant())</span> }
+            <div class="grow compat-name">
+                <b translate="no">@i.Title</b>
+                <span class="dim small">@VersionText(i)</span>
+            </div>
+            @if (!string.IsNullOrEmpty(i.PageUrl))
+            {
+                <a class="btn ghost small" href="@i.PageUrl" target="_blank" rel="noopener" @onclick="() => OpenPage(item)" @onclick:preventDefault="@(Native.IsDesktop && !State.IsWeb)">Page</a>
+            }
+            @if (choice)
+            {
+                <div class="segmented small">
+                    <button class="@(Action(item) == "keep" ? "active" : "")" @onclick='() => plan.Actions[item.FileName] = "keep"'>Garder</button>
+                    <button class="@(Action(item) == "disable" ? "active" : "")" @onclick='() => plan.Actions[item.FileName] = "disable"'>Désactiver</button>
+                </div>
+            }
+        </div>
+    };
+
+    private string Action(CompatItemVm i) => plan.Actions.TryGetValue(i.FileName, out var a) ? a : "keep";
+
+    private void OpenPage(CompatItemVm i)
+    {
+        if (Native.IsDesktop && !State.IsWeb && i.PageUrl != null) Native.Open(i.PageUrl);
+    }
+
+    private string VersionText(CompatItemVm i)
+    {
+        switch (i.Status)
+        {
+            case "update": return i.NewIsBeta ? i.CurrentVersion + " → " + i.NewVersion + " (bêta)" : i.CurrentVersion + " → " + i.NewVersion;
+            case "manual": return string.IsNullOrEmpty(i.Source) ? "Ajouté à la main" : "Vient de " + AddonSources.Label(i.Source);
+            default: return i.CurrentVersion ?? "";
+        }
+    }
+
+    private string TitleText => "Passer à Minecraft " + Version;
+    private string CheckingText => Plugins ? "Vérification des plugins sur Modrinth…" : "Vérification des plugins et des mods sur Modrinth…";
+
+    private string HeadText
+    {
+        get
+        {
+            int n = Problems;
+            if (n == 0) return Plugins ? "Tes plugins sont prêts pour Minecraft " + Version + "." : "Tes mods sont prêts pour Minecraft " + Version + ".";
+            if (n == 1) return Plugins ? "1 plugin n'a pas encore de version pour Minecraft " + Version + "." : "1 mod n'a pas encore de version pour Minecraft " + Version + ".";
+            return Plugins ? n + " plugins n'ont pas encore de version pour Minecraft " + Version + "." : n + " mods n'ont pas encore de version pour Minecraft " + Version + ".";
+        }
+    }
+
+    private string SubText
+    {
+        get
+        {
+            int up = report.Count("update"), ok = report.Count("ok");
+            return "À mettre à jour : " + up + " · Déjà compatibles : " + ok + " · Total : " + report.Items.Count;
+        }
+    }
+
+    private string NoneTitle => "Pas encore de version pour " + Version;
+    private string NoneHelp => Plugins
+        ? "Beaucoup de plugins marchent quand même. Si le serveur ne démarre pas, le launcher revient tout seul à l'ancienne version. Les plugins désactivés sont surveillés : tu seras prévenu quand ils auront une version compatible."
+        : "Un mod sans version compatible empêche presque toujours le serveur de démarrer : mieux vaut le désactiver. Tu seras prévenu quand il aura une version compatible.";
+    private string UpdateTitle => "Seront mis à jour (" + report.Count("update") + ")";
+    private string OkTitle => "Déjà compatibles (" + report.Count("ok") + ")";
+    private string UpdateCheckText => Plugins ? "Mettre à jour les plugins en même temps que le serveur" : "Mettre à jour les mods en même temps que le serveur";
+
+    private List<string> Messages
+    {
+        get
+        {
+            var m = new List<string> { "Le monde est sauvegardé, puis Minecraft " + Version + " est installé et testé. Les joueurs devront aussi mettre à jour leur jeu." };
+            if (report != null && report.Supported && report.Items.Count > 0)
+                m.Add(Plugins ? "Les plugins d'avant sont gardés de côté : revenir en arrière les remet aussi." : "Les mods d'avant sont gardés de côté : revenir en arrière les remet aussi.");
+            if (IsTest) m.Add("C'est une version de test : elle peut contenir des bugs ou abîmer le monde.");
+            if (Running) m.Add("Le serveur va être arrêté pendant la mise à jour (les joueurs connectés sont prévenus 10 secondes avant), puis relancé.");
+            return m;
+        }
+    }
+
+    private Task Close() => OnClose.InvokeAsync();
+
+    private async Task Start()
+    {
+        starting = true;
+        try
+        {
+            await Host.UpgradeAsync(ServerName, Version, plan);
+            Toasts.Show("Mise à jour lancée : suis la progression dans la console.");
+            await OnStarted.InvokeAsync();
+        }
+        catch (Exception ex) { Toasts.Error(ex); starting = false; }
+    }
+}

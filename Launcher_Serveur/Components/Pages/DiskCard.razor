@@ -1,0 +1,105 @@
+@inject AppSettings App
+@inject ServerManager Manager
+@inject ToastService Toasts
+@inject DialogService Dialogs
+
+<div class="card stack">
+    <div class="card-title-row">
+        <h3>💾 Espace disque</h3>
+        <button class="btn ghost small" disabled="@busy" @onclick="Analyze">@(servers == null ? "Voir ce qui prend de la place" : "↻ Recalculer")</button>
+    </div>
+
+    @foreach (var d in drives)
+    {
+        <div class="disk-drive">
+            <div class="inline">
+                <b>@d.Name</b>
+                <span class="dim small grow disk-uses">@foreach (var u in d.Uses.Split(new[] { ", " }, StringSplitOptions.None)) { <span>@u</span> }</span>
+                <span class="@(d.Low ? "text-red" : "")">@FreeText(d)</span>
+            </div>
+            <div class="progress"><div class="@(d.Low ? "low" : "")" style="width:@UsedPercent(d)%"></div></div>
+        </div>
+    }
+
+    @if (busy) { <span class="dim small">Calcul en cours…</span> }
+
+    @if (servers != null && !busy)
+    {
+        <table class="disk-table">
+            <thead>
+                <tr><th>Serveur</th><th>Mondes</th><th>Sauvegardes</th><th>Logs</th><th>Anciennes versions</th><th>Total</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var s in servers)
+                {
+                    <tr>
+                        <td>@s.Server</td>
+                        <td>@Format.Bytes(s.Worlds)</td>
+                        <td>@BackupsText(s)</td>
+                        <td>@Format.Bytes(s.Logs)</td>
+                        <td>@(s.OldVersions > 0 ? Format.Bytes(s.OldVersions) : "—")</td>
+                        <td><b>@Format.Bytes(s.Total)</b></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        <div class="btn-row">
+            <button class="btn ghost small" disabled="@(oldLogs == 0)" @onclick="CleanLogs">@LogsButton</button>
+            <button class="btn ghost small" disabled="@(oldVersions == 0)" @onclick="CleanVersions">@VersionsButton</button>
+        </div>
+        <span class="dim small">Pour les sauvegardes : réduis le nombre de sauvegardes gardées (onglet Automatisation de chaque serveur), ou supprime-les dans l'onglet Sauvegardes.</span>
+    }
+</div>
+
+@code {
+    private List<DriveUsageVm> drives = new List<DriveUsageVm>();
+    private List<ServerUsageVm> servers;
+    private long oldLogs, oldVersions;
+    private bool busy;
+
+    private string LogsButton => oldLogs > 0 ? "Supprimer les logs de plus de 30 jours (" + Format.Bytes(oldLogs) + ")" : "Pas de vieux logs à supprimer";
+    private string VersionsButton => oldVersions > 0 ? "Supprimer les anciennes versions gardées (" + Format.Bytes(oldVersions) + ")" : "Pas d'anciennes versions à supprimer";
+
+    private static string FreeText(DriveUsageVm d) => Format.Bytes(d.Free) + " libres sur " + Format.Bytes(d.Total);
+    private static string BackupsText(ServerUsageVm s) => s.BackupCount == 0 ? "—" : Format.Bytes(s.Backups) + " (" + s.BackupCount + ")";
+    private static int UsedPercent(DriveUsageVm d) => d.Total <= 0 ? 0 : (int)Math.Round(100.0 * (d.Total - d.Free) / d.Total);
+
+    protected override async Task OnInitializedAsync()
+    {
+        drives = await Task.Run(() => DiskUsage.Drives(App));
+    }
+
+    private async Task Analyze()
+    {
+        busy = true;
+        StateHasChanged();
+        try
+        {
+            await Task.Run(() =>
+            {
+                drives = DiskUsage.Drives(App);
+                servers = DiskUsage.Servers(Manager);
+                oldLogs = DiskUsage.OldLogsSize(Manager);
+                oldVersions = DiskUsage.OldVersionsSize(Manager);
+            });
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+        finally { busy = false; }
+    }
+
+    private async Task CleanLogs()
+    {
+        if (!await Dialogs.Confirm("Supprimer les vieux logs", "Les fichiers des dossiers « logs » et « crash-reports » de plus de 30 jours sont supprimés, pour tous les serveurs. Le log en cours (latest.log) est gardé.", "Supprimer", true)) return;
+        long freed = await Task.Run(() => DiskUsage.CleanOldLogs(Manager));
+        Toasts.Success(Format.Bytes(freed) + " libérés.");
+        await Analyze();
+    }
+
+    private async Task CleanVersions()
+    {
+        if (!await Dialogs.Confirm("Supprimer les anciennes versions", "Les anciens fichiers .jar gardés après les mises à jour sont supprimés. Celui qui permet d'annuler la dernière mise à jour de chaque serveur est gardé.", "Supprimer", true)) return;
+        long freed = await Task.Run(() => DiskUsage.CleanOldVersions(Manager));
+        Toasts.Success(Format.Bytes(freed) + " libérés.");
+        await Analyze();
+    }
+}

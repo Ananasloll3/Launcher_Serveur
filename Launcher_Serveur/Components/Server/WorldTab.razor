@@ -1,0 +1,12 @@
+@* Onglet « Monde » des serveurs Minecraft Java : retour dans le temps d'une zone et prégénération *@
+
+<div class="stack">
+    <ZoneCard Host="Host" ServerName="@ServerName" Running="@Summary.Alive" />
+    <PregenCard Host="Host" ServerName="@ServerName" />
+</div>
+
+@code {
+    [Parameter] public IServerHost Host { get; set; }
+    [Parameter] public string ServerName { get; set; }
+    [Parameter] public ServerVm Summary { get; set; }
+}

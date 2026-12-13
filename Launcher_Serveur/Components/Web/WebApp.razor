@@ -1,0 +1,459 @@
+@page "/"
+@* Interface web : connexion par code d'accès, puis les serveurs auxquels la personne a droit *@
+@implements IDisposable
+@inject AppState State
+@inject LocalServerHost Local
+@inject RemoteHost Remote
+@inject RemoteStore Store
+@inject WebInterface Web
+@inject ShortcutService Shortcuts
+@inject DialogService Dialogs
+@inject ToastService Toasts
+@inject IJSRuntime JS
+@inject NavigationManager Nav
+@inject AppSettings App
+
+@if (!ready)
+{
+    <div class="web-loading">Chargement…</div>
+}
+else if (full)
+{
+    @* Version sans écran : le propriétaire a l'interface complète du launcher *@
+    <Launcher_Serveur.Components.Layout.Shell />
+}
+else if (host == null && pending != null)
+{
+    @* Double authentification (Admin et Propriétaires) *@
+    <div class="web-login">
+        <form class="card stack web-login-card" @onsubmit="SubmitTwoFactor" @onsubmit:preventDefault>
+            <div class="web-login-lang"><LanguagePicker /></div>
+            <div class="web-logo">🔐</div>
+            @if (recoveryCodes != null)
+            {
+                <h1>Codes de secours</h1>
+                <div class="dim">Garde ces codes dans un endroit sûr (papier, gestionnaire de mots de passe). Chacun remplace une seule fois le code de l'appli, si tu perds ton téléphone.</div>
+                <div class="recovery-codes mono" translate="no">
+                    @foreach (var c in recoveryCodes) { <span>@c</span> }
+                </div>
+                <button class="btn ghost small" type="button" @onclick="CopyRecovery">📋 Copier les codes</button>
+                <button class="btn green" type="button" @onclick="FinishSetup">J'ai noté mes codes, continuer</button>
+            }
+            else if (setupSecret != null)
+            {
+                <h1>Double authentification</h1>
+                <div class="dim">@SetupIntro</div>
+                <ol class="twofa-steps">
+                    <li>Installe une appli d'authentification : Google Authenticator, Microsoft Authenticator, Aegis, 2FAS…</li>
+                    <li>Dans l'appli, ajoute un compte et scanne ce QR code.</li>
+                </ol>
+                <div class="twofa-qr">@((MarkupString)setupQr)</div>
+                <details>
+                    <summary class="dim small">Impossible de scanner ? Entre la clé à la main</summary>
+                    <div class="mono twofa-secret" translate="no">@TwoFactor.Pretty(setupSecret)</div>
+                </details>
+                <div class="field">
+                    <label>3. Tape le code à 6 chiffres affiché par l'appli</label>
+                    <input class="input mono twofa-input" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123456" @bind="twoFactorCode" @bind:event="oninput" disabled="@busy" />
+                </div>
+                @if (error != null) { <div class="notice error">@error</div> }
+                <button class="btn green" type="submit" disabled="@(busy || string.IsNullOrWhiteSpace(twoFactorCode))">Activer</button>
+                <button class="btn ghost small" type="button" @onclick="CancelTwoFactor">Annuler</button>
+            }
+            else
+            {
+                <h1>Double authentification</h1>
+                <div class="dim">@VerifyIntro</div>
+                <div class="field">
+                    <label>Code de l'appli</label>
+                    <input class="input mono twofa-input" inputmode="numeric" autocomplete="one-time-code" maxlength="9" placeholder="123456" @bind="twoFactorCode" @bind:event="oninput" disabled="@busy" />
+                </div>
+                @if (error != null) { <div class="notice error">@error</div> }
+                <button class="btn green" type="submit" disabled="@(busy || string.IsNullOrWhiteSpace(twoFactorCode))">@(busy ? "Vérification…" : "Valider")</button>
+                <span class="dim small">Téléphone perdu ? Tape un de tes codes de secours (ex : abcd-1234) à la place, ou demande au propriétaire de réinitialiser ta double authentification.</span>
+                <button class="btn ghost small" type="button" @onclick="CancelTwoFactor">Annuler</button>
+            }
+        </form>
+    </div>
+}
+else if (host == null)
+{
+    <div class="web-login">
+        <form class="card stack web-login-card" @onsubmit="LoginFromForm" @onsubmit:preventDefault>
+            <div class="web-login-lang"><LanguagePicker /></div>
+            <div class="web-logo">🎮</div>
+            <h1>Launcher de serveurs</h1>
+            <div class="dim">Serveurs de <b>@Remote.HostName</b></div>
+            <div class="field">
+                <label>Code d'accès</label>
+                <textarea class="input mono" rows="3" placeholder="Colle ici le code que le propriétaire t'a donné (LSRV1-…)" @bind="code" @bind:event="oninput" disabled="@busy"></textarea>
+            </div>
+            @if (error != null) { <div class="notice error">@error</div> }
+            <button class="btn green" type="submit" disabled="@(busy || string.IsNullOrWhiteSpace(code))">@(busy ? "Connexion…" : "Se connecter")</button>
+            <span class="dim small">Pas de code ? Demande au propriétaire du launcher de t'inviter (« Partager mes serveurs » → « Inviter quelqu'un »).
+                Tu peux aussi ouvrir directement le lien qu'il t'a envoyé.</span>
+        </form>
+    </div>
+}
+else
+{
+    <div class="shell web @(State.SidebarOpen ? "sidebar-open" : "")">
+        <aside class="sidebar">
+            <div class="brand">
+                <div class="logo">🎮</div>
+                <div class="grow ellipsis" title="@host.Title">@host.Title</div>
+            </div>
+            <div class="sidebar-scroll">
+                <button class="side-item @(State.View == View.Home ? "active" : "")" @onclick="() => State.Show(View.Home)">
+                    <span class="icon">🏠</span><span class="meta"><span class="name">Tous les serveurs</span></span>
+                </button>
+                <div class="side-section">
+                    <div class="side-title"><span>🌐</span><span class="grow">Serveurs</span></div>
+                    @if (host.Servers.Count == 0) { <div class="side-empty">Aucun serveur partagé avec toi.</div> }
+                    @foreach (var s in host.Servers)
+                    {
+                        var name = s.Name;
+                        bool active = State.View == View.Server && State.SelectedServer == name;
+                        <button class="side-item st-@s.State @(active ? "active" : "")" @onclick="() => State.SelectServer(host, name)">
+                            <ServerAvatar Icon="@s.Icon" Name="@s.Name" State="@s.State" />
+                            <span class="meta">
+                                <span class="name">@s.Name</span>
+                                <span class="sub">@s.Game · @s.StateText@(s.State == "Running" && s.TracksPlayers ? " · " + s.PlayerCount + " joueur" + (s.PlayerCount > 1 ? "s" : "") : "")</span>
+                            </span>
+                        </button>
+                    }
+                </div>
+            </div>
+            <div class="side-nav">
+                <div class="side-item web-lang"><LanguagePicker /></div>
+                <div class="side-item web-user">
+                    <span class="icon">👤</span>
+                    <span class="meta">
+                        <span class="name">@host.User.Name</span>
+                        <span class="sub">@Roles.Label(host.User.HighestRole(host.Servers.Select(x => x.Name)))@(host.User.ServerRoles != null && host.User.ServerRoles.Count > 0 ? " (selon le serveur)" : "")</span>
+                    </span>
+                    <button class="btn ghost small" title="Se déconnecter" @onclick="Logout">⎋</button>
+                </div>
+            </div>
+        </aside>
+        <div class="backdrop" @onclick="() => State.ToggleSidebar(false)"></div>
+
+        <div class="main">
+            <header class="topbar">
+                <button class="btn ghost icon hamburger" title="Menu" @onclick="() => State.ToggleSidebar()">☰</button>
+                <div class="title ellipsis">@(State.View == View.Server ? State.SelectedServer : "Tous les serveurs")</div>
+                <div class="actions">
+                    <AlertBell />
+                    <button class="btn ghost small search-btn" title="Palette de commandes (Ctrl+K)" @onclick='() => Shortcuts.Raise("ctrl+k")'>🔍 <span class="label">Rechercher…</span> <kbd>Ctrl K</kbd></button>
+                </div>
+            </header>
+            <div class="content">
+                <SafeBoundary Context="@(State.View + "|" + State.SelectedServer)">
+                @if (State.View == View.Server && State.SelectedServer != null && host.Servers.Any(s => s.Name == State.SelectedServer))
+                {
+                    <ServerPage Host="host" ServerName="@State.SelectedServer" />
+                }
+                else
+                {
+                    <div class="dashboard">
+                        @if (host.Servers.Count == 0)
+                        {
+                            <div class="card dim">Aucun serveur n'est partagé avec toi pour l'instant.</div>
+                        }
+                        @foreach (var s in host.Servers)
+                        {
+                            var name = s.Name;
+                            <div class="card server-card st-@s.State" @onclick="() => State.SelectServer(host, name)">
+                                <div class="top">
+                                    <ServerAvatar Icon="@s.Icon" Name="@s.Name" State="@s.State" />
+                                    <div class="grow">
+                                        <div class="ellipsis" style="font-weight:600">@s.Name</div>
+                                        <div class="dim small ellipsis">@s.Game</div>
+                                    </div>
+                                    <span class="badge st-@s.State">@s.StateText</span>
+                                </div>
+                                <div class="stats">
+                                    @if (s.Alive)
+                                    {
+                                        <span>CPU @s.Cpu.ToString("0") %</span>
+                                        <span>RAM @Format.Bytes(s.Ram)</span>
+                                        @if (s.TracksPlayers) { <span>👥 @s.PlayerCount</span> }
+                                    }
+                                    else if (s.Port.HasValue) { <span>Port @s.Port</span> }
+                                </div>
+                                @if ((s.MyRole ?? host.Role) >= RemoteRole.Moderator)
+                                {
+                                    <div class="btn-row" @onclick:stopPropagation="true">
+                                        @if (!s.Active) { <button class="btn green small" @onclick="() => ServerActions.StartAsync(host, name, Dialogs, Toasts)">▶ Démarrer</button> }
+                                        else if (s.Alive) { <button class="btn orange small" @onclick="() => Run(() => host.StopAsync(name))">■ Arrêter</button> }
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+                </SafeBoundary>
+            </div>
+        </div>
+
+        <CommandPalette />
+        <DialogHost />
+        <ToastHost />
+    </div>
+}
+
+@code {
+    [Parameter] public string Address { get; set; }
+
+    private WebServerHost host;
+    private string sessionToken;
+    private bool ready, busy, renderPending;
+    private string code = "", error;
+    private System.Threading.Timer checkTimer;
+
+    protected override void OnInitialized()
+    {
+        State.Changed += OnStateChanged;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            // 1) Lien « …/#c=CODE »  2) session déjà ouverte dans ce navigateur
+            string linkCode = await JS.InvokeAsync<string>("launcher.webSession.takeLinkCode");
+            if (!string.IsNullOrEmpty(linkCode)) await Login(linkCode);
+            if (host == null)
+            {
+                string token = await JS.InvokeAsync<string>("launcher.webSession.get");
+                var user = Web.Sessions.Validate(token, Store);
+                if (user != null) Enter(user, token, false);
+            }
+            await JS.InvokeVoidAsync("launcher.registerShortcuts", Shortcuts.Reference, ShortcutService.HandledKeys());
+        }
+        catch { }
+        ready = true;
+        StateHasChanged();
+    }
+
+    private Task LoginFromForm() => Login(code);
+
+    private async Task Login(string input)
+    {
+        error = null;
+        if (Web.Sessions.IsLockedOut(Address))
+        {
+            error = "Trop d'essais ratés : réessaie dans 10 minutes.";
+            return;
+        }
+        busy = true;
+        try
+        {
+            string token = WebSessions.ExtractToken(input);
+            var user = token == null ? null : Store.FindByToken(token);
+            if (user == null)
+            {
+                Web.Sessions.RecordFailure(Address);
+                Remote.Log("Connexion à l'interface web refusée depuis " + Address + " (code invalide ou révoqué).");
+                error = "Ce code ne marche pas : il est incorrect, ou il a été remplacé / révoqué par le propriétaire.";
+                return;
+            }
+            code = "";
+            if (TwoFactor.Required(user, App))
+            {
+                // Code d'accès bon : il reste la double authentification
+                pending = user;
+                twoFactorCode = "";
+                if (!TwoFactor.IsSetUp(user)) StartSetup();
+                return;
+            }
+            await OpenSession(user, false);
+        }
+        finally { busy = false; }
+    }
+
+    // ───────── Double authentification ─────────
+
+    private RemoteUser pending;
+    private string twoFactorCode = "", setupSecret, setupQr;
+    private List<string> recoveryCodes;
+
+    private string SetupIntro => "Ton compte peut modifier les serveurs de « " + Remote.HostName + " » : protège-le avec un code de ton téléphone, en plus de ton code d'accès.";
+    private string VerifyIntro => "Bonjour " + pending.Name + " ! Tape le code à 6 chiffres de ton appli d'authentification.";
+
+    private void StartSetup()
+    {
+        setupSecret = TwoFactor.NewSecret();
+        using (var gen = new QRCoder.QRCodeGenerator())
+        using (var data = gen.CreateQrCode(TwoFactor.Uri(pending.Name, setupSecret, Remote.HostName), QRCoder.QRCodeGenerator.ECCLevel.M))
+            setupQr = new QRCoder.SvgQRCode(data).GetGraphic(5);
+    }
+
+    private async Task SubmitTwoFactor()
+    {
+        error = null;
+        if (pending == null || recoveryCodes != null) return;
+        if (Web.Sessions.IsLockedOut(Address)) { error = "Trop d'essais ratés : réessaie dans 10 minutes."; return; }
+        busy = true;
+        try
+        {
+            if (setupSecret != null)
+            {
+                var codes = TwoFactor.Enable(pending, setupSecret, twoFactorCode);
+                if (codes == null)
+                {
+                    Web.Sessions.RecordFailure(Address);
+                    error = "Ce code ne correspond pas. Vérifie que l'heure du téléphone est à l'heure, puis tape le code affiché en ce moment.";
+                    return;
+                }
+                Store.Save();
+                Remote.Log(pending.Name + " a activé la double authentification (depuis " + Address + ").");
+                recoveryCodes = codes;
+                return;
+            }
+            bool recovery;
+            if (!TwoFactor.Verify(pending, twoFactorCode, out recovery))
+            {
+                Web.Sessions.RecordFailure(Address);
+                Remote.Log("Double authentification ratée pour " + pending.Name + " depuis " + Address + ".");
+                error = "Code incorrect ou déjà utilisé. Attends le code suivant de l'appli.";
+                return;
+            }
+            Store.Save();
+            if (recovery)
+            {
+                int left = pending.RecoveryHashes != null ? pending.RecoveryHashes.Count : 0;
+                Remote.Log(pending.Name + " s'est connecté avec un code de secours (il en reste " + left + ").");
+                Toasts.Show(left == 1 ? "Code de secours utilisé : il t'en reste 1." : "Code de secours utilisé : il t'en reste " + left + ".", "warning", 10);
+            }
+            await OpenSession(pending, true);
+        }
+        finally { busy = false; }
+    }
+
+    private async Task CopyRecovery()
+    {
+        try { await JS.InvokeVoidAsync("navigator.clipboard.writeText", string.Join("\n", recoveryCodes)); Toasts.Success("Codes copiés."); }
+        catch { Toasts.Error("Copie impossible : note-les à la main."); }
+    }
+
+    private async Task FinishSetup()
+    {
+        var user = pending;
+        await OpenSession(user, true);
+    }
+
+    private void CancelTwoFactor()
+    {
+        pending = null;
+        setupSecret = setupQr = null;
+        recoveryCodes = null;
+        twoFactorCode = "";
+        error = null;
+    }
+
+    private async Task OpenSession(RemoteUser user, bool twoFactor)
+    {
+        CancelTwoFactor();
+        string session = Web.Sessions.Create(user, Address, twoFactor);
+        await JS.InvokeVoidAsync("launcher.webSession.set", session);
+        Enter(user, session, true);
+    }
+
+    private bool full;
+
+    private void Enter(RemoteUser user, string session, bool fresh)
+    {
+        sessionToken = session;
+        if (Web.FullUi && user.RoleValue == RemoteRole.Owner)
+        {
+            full = true;
+            State.UseLocal(Local);
+            State.LogoutRequested += OnOwnerLogout;
+            if (fresh) Remote.Log(user.Name + " s'est connecté à l'interface complète (depuis " + Address + ").");
+            checkTimer = new System.Threading.Timer(_ => InvokeAsync(CheckSession), null, 60000, 60000);
+            return;
+        }
+        host = new WebServerHost(Local, Remote, user, Address);
+        host.Changed += OnHostChanged;
+        State.SetWebHost(host);
+        user.LastSeen = DateTime.Now;
+        user.LastAddress = Address;
+        Store.Save();
+        if (fresh) Remote.Log(user.Name + " s'est connecté à l'interface web (" + Roles.Label(user.RoleValue) + ", depuis " + Address + ").");
+        // Si la personne est retirée ou son code régénéré, elle est déconnectée dans la minute
+        checkTimer = new System.Threading.Timer(_ => InvokeAsync(CheckSession), null, 60000, 60000);
+    }
+
+    private void OnOwnerLogout() => InvokeAsync(Logout);
+
+    private async Task CheckSession()
+    {
+        if (host == null && !full) return;
+        if (Web.Sessions.Validate(sessionToken, Store) == null)
+        {
+            await LeaveAsync();
+            error = "Ton accès a été retiré ou ton code a été changé : reconnecte-toi avec le nouveau code.";
+            StateHasChanged();
+        }
+    }
+
+    private async Task Logout()
+    {
+        Web.Sessions.Remove(sessionToken);
+        try { await JS.InvokeVoidAsync("launcher.webSession.clear"); } catch { }
+        await LeaveAsync();
+    }
+
+    private Task LeaveAsync()
+    {
+        if (checkTimer != null) { checkTimer.Dispose(); checkTimer = null; }
+        if (full)
+        {
+            full = false;
+            State.LogoutRequested -= OnOwnerLogout;
+            sessionToken = null;
+            // Nouvelle page : l'état de l'interface complète repart de zéro
+            Nav.NavigateTo("/", true);
+            return Task.CompletedTask;
+        }
+        if (host != null)
+        {
+            host.Changed -= OnHostChanged;
+            host.Dispose();
+            host = null;
+        }
+        sessionToken = null;
+        State.SetWebHost(null);
+        return Task.CompletedTask;
+    }
+
+    private void OnStateChanged() => InvokeAsync(StateHasChanged);
+
+    // La liste change souvent (statistiques) : un rendu au plus toutes les 0,5 s
+    private void OnHostChanged(string server)
+    {
+        if (renderPending) return;
+        renderPending = true;
+        InvokeAsync(async () =>
+        {
+            await Task.Delay(500);
+            renderPending = false;
+            StateHasChanged();
+        });
+    }
+
+    private async Task Run(Func<Task> action)
+    {
+        try { await action(); } catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    public void Dispose()
+    {
+        State.Changed -= OnStateChanged;
+        State.LogoutRequested -= OnOwnerLogout;
+        if (checkTimer != null) checkTimer.Dispose();
+        if (host != null) { host.Changed -= OnHostChanged; host.Dispose(); }
+    }
+}

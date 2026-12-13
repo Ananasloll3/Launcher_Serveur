@@ -1,0 +1,132 @@
+lsrv — le launcher de serveurs, version sans écran
+====================================================
+
+C'est le même launcher que sur Windows (mêmes jeux, sauvegardes, mods, bot Discord,
+tunnel, accès à distance), mais pour une machine sans écran : un serveur Linux,
+un VPS, un Raspberry Pi 4/5 (64 bits)…
+
+Tu le pilotes de deux façons :
+  - dans un navigateur, avec l'interface complète (depuis ton PC ou ton téléphone) ;
+  - dans le terminal, avec la commande « lsrv ».
+
+
+Installation
+------------
+1. Copie lsrv-linux.tar.gz sur la machine, puis :
+
+     tar -xzf lsrv-linux.tar.gz
+     cd lsrv
+     sudo sh install.sh
+
+2. Le script affiche un lien et un QR code. Ouvre-le dans ton navigateur.
+   Le navigateur prévient que le certificat n'est pas reconnu : c'est normal
+   (lsrv crée son propre certificat). Continue vers le site.
+
+C'est tout : lsrv se lance tout seul au démarrage de la machine, et tes serveurs
+sont dans ~/.local/share/lsrv/servers.
+
+Mise à jour : même chose avec la nouvelle version (sudo sh install.sh).
+Tes serveurs et réglages sont gardés.
+
+Désinstallation : sudo sh install.sh --remove (tes serveurs sont gardés).
+
+
+Les commandes
+-------------
+Avec ton compte, sans sudo. Le nom du serveur peut être raccourci
+(« surv » pour « Survie »), et omis s'il n'y en a qu'un.
+
+  lsrv                     état de lsrv et des serveurs
+  lsrv link                nouveau lien (et QR code) pour l'interface web
+  lsrv ls                  liste des serveurs
+
+  lsrv start survie        démarrer
+  lsrv stop survie         arrêter proprement   (lsrv stop --all : tous)
+  lsrv restart survie      redémarrer
+  lsrv kill survie         arrêt forcé, sans sauvegarde du monde
+
+  lsrv console survie      console en direct : tape tes commandes, Ctrl+C pour sortir
+  lsrv logs survie -f      suivre la console   (-n 200 : plus de lignes)
+  lsrv send survie say Salut tout le monde
+  lsrv backup survie       sauvegarde maintenant
+
+  lsrv root ~/mes-serveurs dossier des serveurs (un sous-dossier par serveur)
+  lsrv port 27580          port de l'interface web (pris en compte au redémarrage)
+  lsrv cert                vrai certificat HTTPS (voir plus bas)
+  lsrv help                toutes les commandes
+
+Pour répondre oui automatiquement (EULA de Minecraft, téléchargement de Java) : -y
+
+
+Extensions
+----------
+Des fonctions en plus, à installer seulement si elles te servent :
+  📱 Pont Bedrock ↔ Java   les joueurs Bedrock (téléphone, console) rejoignent un serveur Java
+  🩺 Analyse des crashs    explique pourquoi un serveur a planté et quoi faire
+  🗺 Carte du monde        carte de ton monde dans le navigateur (2D ou 3D)
+  ☀ 🌊 Thèmes              couleurs de l'interface
+
+  lsrv ext                 extensions installées
+  lsrv ext available       catalogue
+  lsrv ext install bedrock-bridge      (ou un lien GitHub, ou un fichier .lsx)
+  lsrv ext update          tout mettre à jour
+  lsrv ext remove <id>
+
+Elles ajoutent leurs propres commandes, par exemple :
+  lsrv bedrock survie on   ouvrir « survie » aux joueurs Bedrock
+  lsrv map survie on       carte 2D   (lsrv map survie on 3d : carte 3D)
+  lsrv why survie          pourquoi « survie » a planté
+« lsrv help » les liste toutes. Dans l'interface web : 🧩 Extensions.
+
+
+Plus d'avertissement dans le navigateur (vrai certificat)
+--------------------------------------------------------
+Avec une adresse internet, lsrv obtient un certificat gratuit Let's Encrypt,
+reconnu par tous les navigateurs, et le renouvelle tout seul.
+
+Le plus simple : une adresse DuckDNS gratuite (monserveur.duckdns.org).
+  1. Va sur https://www.duckdns.org, connecte-toi et ajoute un nom (ex : monserveur).
+  2. lsrv cert duckdns monserveur <token affiché en haut de la page DuckDNS>
+  L'adresse suit l'IP de ta box, même si elle change. Aucun port en plus à ouvrir.
+
+Avec ton propre domaine (il doit pointer vers ta box, et le port 80 doit arriver ici) :
+  lsrv cert domain serveur.mondomaine.fr
+
+Ensuite : redirige le port de l'interface (27580, TCP) sur ta box, et « lsrv link »
+donne un lien avec la nouvelle adresse. Tout se règle aussi dans l'interface :
+« Partager mes serveurs » → « Adresse internet et certificat ».
+
+
+Bon à savoir
+------------
+- Créer un serveur, installer des mods, gérer les joueurs, les fichiers…
+  tout se fait dans l'interface web. Le terminal sert au quotidien.
+- Le lien de « lsrv link » donne tous les droits : garde-le pour toi.
+  Pour inviter quelqu'un avec moins de droits : « Partager mes serveurs »
+  dans l'interface. Un nouveau lien remplace l'ancien.
+- Ports à ouvrir sur la box pour l'interface depuis internet : 27580 (TCP).
+  Pour les joueurs : le port de chaque serveur (affiché par « lsrv »),
+  ou le tunnel intégré qui évite d'ouvrir des ports.
+- Jeux Steam (Valheim, Rust, ARK…) : SteamCMD a besoin des bibliothèques 32 bits.
+    Debian / Ubuntu : sudo apt install lib32gcc-s1
+- ARK: Survival Ascended, Sons of the Forest, Enshrouded et V Rising n'ont pas de
+  serveur Linux officiel : lsrv télécharge leur version Windows et la lance avec Wine,
+  tout seul. Il faut juste installer Wine une fois :
+    Debian / Ubuntu : sudo dpkg --add-architecture i386 && sudo apt update && sudo apt install wine wine64 xvfb
+- Journal de lsrv : journalctl -u lsrv -e
+- Arrêter / relancer lsrv : sudo systemctl stop lsrv / sudo systemctl start lsrv
+  (les serveurs de jeux sont arrêtés proprement avant).
+
+Sans systemd (ou pour essayer sans installer) :
+  ./lsrv-linux-x64 up      lance lsrv en arrière-plan
+  ./lsrv-linux-x64 down    l'arrête
+
+
+Version de test Windows
+-----------------------
+windows-test\lsrv.exe permet d'essayer lsrv sur ton PC, avec des données à part
+(%LOCALAPPDATA%\lsrv) : rien ne touche au launcher Windows habituel.
+Dans un terminal (PowerShell) ouvert dans ce dossier :
+
+  .\lsrv run               lance lsrv (Ctrl+C pour l'arrêter)
+  .\lsrv                   dans un 2e terminal : l'état, et toutes les autres commandes

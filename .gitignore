@@ -1,0 +1,16 @@
+# Fichiers générés par la compilation
+bin/
+obj/
+publish/
+Releases/
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+UpgradeLog*.htm
+
+# Divers
+*.log
+.DS_Store
+Thumbs.db

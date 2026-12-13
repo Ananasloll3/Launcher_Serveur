@@ -1,0 +1,60 @@
+@* État du tunnel playit.gg (l'activation se fait serveur par serveur, bouton « 🔗 Adresse ») *@
+@implements IDisposable
+@inject TunnelService Tunnels
+@inject LocalServerHost Local
+@inject DialogService Dialogs
+@inject ToastService Toasts
+
+<div class="card stack">
+    <h3>🌐 Tunnel (playit.gg) <span class="dim small">(facultatif)</span></h3>
+    @{ var servers = Tunnels.TunnelServers.ToList(); }
+    @if (!Tunnels.Linked && servers.Count == 0)
+    {
+        <span class="help">Pour que tes amis rejoignent un serveur sans ouvrir de port sur ta box. Rien n'est activé :
+            ouvre un serveur, clique sur <b>🔗 Adresse</b> puis sur <b>Activer le tunnel pour ce serveur</b>.</span>
+    }
+    else
+    {
+        <div class="bot-status">
+            <span class="dot @(Tunnels.AgentRunning ? "dot-online" : servers.Count > 0 ? "dot-connecting" : "")"></span>
+            <span>Compte playit.gg @(Tunnels.Linked ? "lié" : "non lié") · programme playit : @Tunnels.AgentStatus</span>
+        </div>
+        @if (servers.Count == 0)
+        {
+            <span class="dim small">Aucun serveur n'a son tunnel activé : playit ne tourne pas. Active-le depuis le bouton « 🔗 Adresse » d'un serveur.</span>
+        }
+        else
+        {
+            <div class="list">
+                @foreach (var s in servers)
+                {
+                    <div class="row">
+                        <div class="main-col"><b>@s.Name</b><span class="mono small">@(s.Settings.Tunnel.Address ?? "adresse en préparation…")</span></div>
+                    </div>
+                }
+            </div>
+            <span class="help">Les tunnels marchent tant que le launcher est ouvert (même réduit dans la barre des tâches).</span>
+        }
+        @if (Tunnels.Linked)
+        {
+            <div class="btn-row"><button class="btn ghost danger-text" disabled="@busy" @onclick="Unlink">Délier le compte playit</button></div>
+        }
+    }
+</div>
+
+@code {
+    private bool busy;
+
+    protected override void OnInitialized() => Tunnels.Changed += OnChanged;
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+    public void Dispose() => Tunnels.Changed -= OnChanged;
+
+    private async Task Unlink()
+    {
+        if (!await Dialogs.Confirm("Délier le compte playit", "Les tunnels de tous tes serveurs sont désactivés et le programme playit s'arrête.\nTu pourras lier un compte à nouveau plus tard.", "Délier", true)) return;
+        busy = true;
+        try { await Task.Run(() => Tunnels.UnlinkAsync()); Toasts.Show("Compte playit délié."); }
+        catch (Exception ex) { Toasts.Error(ex); }
+        finally { busy = false; }
+    }
+}

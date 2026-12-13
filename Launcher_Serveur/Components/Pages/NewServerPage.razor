@@ -1,0 +1,590 @@
+@inject AppSettings App
+@inject ServerManager Manager
+@inject ProfileManager Profiles
+@inject AppState State
+@inject LocalServerHost Local
+@inject DialogService Dialogs
+@inject ToastService Toasts
+@inject NativeService Native
+@inject TemplateManager Templates
+@inject ServerPack Packs
+
+<SideTabs Tabs="ModeTabs" Active="@mode" ActiveChanged="ChangeMode">
+    @if (!Manager.RootFolderValid)
+    {
+        <div class="notice warn">Choisis d'abord le dossier des serveurs dans les Paramètres.</div>
+    }
+
+
+    @if (mode == "import")
+    {
+        <div class="card stack">
+            @if (pack == null)
+            {
+                <div class="empty-state">
+                    <div class="big">📦</div>
+                    <b>Importer un serveur exporté</b>
+                    <span class="dim">Choisis le fichier .zip créé avec « Plus ▾ → Exporter le serveur » (sur ce PC ou celui d'un ami).<br />
+                        Un simple .zip d'un dossier de serveur marche aussi.</span>
+                    @if (Native.IsDesktop)
+                    {
+                        <button class="btn primary" disabled="@busy" @onclick="PickPack">Choisir le fichier…</button>
+                    }
+                    else
+                    {
+                        @* Navigateur : le fichier est envoyé au launcher *@
+                        <label class="btn primary file-pick @(uploading != null ? "disabled" : "")">
+                            @(uploading ?? "Choisir le fichier…")
+                            <InputFile accept=".zip" OnChange="UploadPack" disabled="@(uploading != null)" />
+                        </label>
+                    }
+                </div>
+            }
+            else
+            {
+                <div class="row" style="padding:0">
+                    <span class="file-icon">📦</span>
+                    <div class="main-col">
+                        <b>@pack.Name</b>
+                        <span class="dim small">
+                            @(pack.FromLauncher ? (pack.Game + (pack.Loader != null ? " · " + pack.Loader + " " + pack.MinecraftVersion : "") + " · exporté le " + pack.Created) : "Zip ordinaire (pas créé par le launcher)")
+                            · @Format.Bytes(pack.ZipSize)
+                        </span>
+                    </div>
+                    <button class="btn ghost small" disabled="@busy" @onclick="() => { DeleteUploaded(); pack = null; packPath = null; }">Changer</button>
+                </div>
+                <ul class="pack-summary">
+                    <li>📄 @pack.FilesIncluded fichier(s) dans le zip@(pack.FromLauncher ? (pack.IncludesWorlds ? ", mondes compris" : ", sans les mondes (un monde neuf sera créé)") : "")</li>
+                    @if (pack.ServerJarToDownload != null) { <li>⬇ Serveur @pack.ServerJarToDownload : retéléchargé</li> }
+                    @if (pack.AddonsToDownload.Count > 0) { <li title="@AddonList">⬇ @pack.AddonsToDownload.Count mod(s)/plugin(s) retéléchargé(s) depuis Modrinth et vérifié(s)</li> }
+                    @if (pack.AddonsIncluded.Count > 0) { <li>🧩 @pack.AddonsIncluded.Count mod(s)/plugin(s) perso inclus : @string.Join(", ", pack.AddonsIncluded.Take(5))@(pack.AddonsIncluded.Count > 5 ? "…" : "")</li> }
+                    @if (pack.Backups > 0) { <li>💾 @pack.Backups sauvegarde(s)</li> }
+                    <li>📏 Taille une fois installé : environ @Format.Bytes(pack.UnpackedSize)</li>
+                </ul>
+                <div class="field">
+                    <label>Nom du serveur</label>
+                    <input class="input" @bind="importName" @bind:event="oninput" disabled="@busy" />
+                </div>
+                <div class="notice">Les ports sont changés automatiquement s'ils sont déjà pris, et le serveur ne démarre pas tout seul.
+                    N'importe que des fichiers de personnes de confiance : un serveur peut contenir des plugins qui s'exécutent sur ton PC.</div>
+                @if (status != null && mode == "import") { <span class="small @(failed ? "" : "dim")" style="@(failed ? "color:var(--red)" : "")">@status</span> }
+                <div class="btn-row stretch">
+                    <button class="btn green" disabled="@(busy || string.IsNullOrWhiteSpace(importName) || !Manager.RootFolderValid)" @onclick="DoImport">@(busy ? "Import…" : "Importer")</button>
+                    <button class="btn ghost" disabled="@busy" @onclick="() => State.Show(View.Home)">Annuler</button>
+                </div>
+            }
+        </div>
+    }
+
+    @if (mode == "template")
+    {
+        <div class="card stack">
+            @if (templates.Count == 0)
+            {
+                <div class="empty-state">
+                    <div class="big">★</div>
+                    <b>Aucun modèle pour l'instant</b>
+                    <span class="dim">Ouvre un serveur que tu aimes bien, clique sur « Plus ▾ » puis « Enregistrer comme modèle ».<br />
+                        Tu pourras ensuite créer des serveurs identiques ici, en un clic.</span>
+                </div>
+            }
+            else
+            {
+                <div class="field">
+                    <label>Modèle</label>
+                    <div class="list">
+                        @foreach (var t in templates)
+                        {
+                            var tpl = t;
+                            <div class="row selectable @(template == tpl.Name ? "selected" : "")" @onclick="() => PickTemplate(tpl)">
+                                <span class="file-icon">★</span>
+                                <div class="main-col">
+                                    <b>@tpl.Name</b>
+                                    <span class="dim small">@tpl.Game · créé le @tpl.Created depuis « @tpl.Source » · @Format.Bytes(tpl.Size) · @(tpl.IncludesWorlds ? "avec les mondes" : "monde neuf")</span>
+                                </div>
+                                <button class="btn ghost small" title="Supprimer ce modèle" disabled="@busy" @onclick:stopPropagation="true" @onclick="() => DeleteTemplate(tpl)">🗑</button>
+                            </div>
+                        }
+                    </div>
+                </div>
+                <div class="field">
+                    <label>Nom du nouveau serveur</label>
+                    <input class="input" @bind="templateServerName" @bind:event="oninput" disabled="@busy" />
+                </div>
+                <div class="notice">Les ports sont changés automatiquement s'ils sont déjà utilisés par un autre serveur.</div>
+                @if (status != null && mode == "template") { <span class="small @(failed ? "" : "dim")" style="@(failed ? "color:var(--red)" : "")">@status</span> }
+                <div class="btn-row stretch">
+                    <button class="btn green" disabled="@(busy || template == null || string.IsNullOrWhiteSpace(templateServerName) || !Manager.RootFolderValid)" @onclick="CreateFromTemplate">@(busy ? "Création…" : "Créer le serveur")</button>
+                    <button class="btn ghost" disabled="@busy" @onclick="() => State.Show(View.Home)">Annuler</button>
+                </div>
+            }
+        </div>
+    }
+    else if (mode == "new")
+    {
+    <div class="card stack">
+        <div class="field">
+            <label>Jeu</label>
+            <select class="input" value="@game" @onchange="e => ChangeGame(e.Value as string)" disabled="@busy">
+                <option value="java">Minecraft Java — Paper, Purpur, Vanilla ou Fabric</option>
+                <option value="bedrock">Minecraft Bedrock</option>
+                @foreach (var p in Profiles.Profiles.Where(x => !string.IsNullOrWhiteSpace(x.SteamAppId)).OrderBy(x => x.Name))
+                {
+                    <option value="steam:@p.Id">@p.Name (via Steam)</option>
+                }
+            </select>
+        </div>
+
+        <div class="form-grid">
+            <div class="field">
+                <label>Nom du dossier</label>
+                <input class="input" @bind="name" disabled="@busy" />
+            </div>
+
+            @if (game == "java")
+            {
+                <div class="field">
+                    <label>Type</label>
+                    <select class="input" value="@type" @onchange="e => ChangeType(e.Value as string)" disabled="@busy">
+                        <option value="Paper">Paper (recommandé : plugins, performances)</option>
+                        <option value="Purpur">Purpur (Paper avec plus de réglages)</option>
+                        <option value="Vanilla">Vanilla (officiel Mojang)</option>
+                        <option value="Fabric">Fabric (mods Fabric)</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <label>Version</label>
+                    <select class="input" @bind="version" disabled="@(busy || versions.Count == 0)">
+                        @foreach (var v in versions) { <option value="@v">@v</option> }
+                    </select>
+                </div>
+                <div class="field">
+                    <label>RAM maximale (Mo)</label>
+                    <input class="input" type="number" min="512" step="512" @bind="ram" disabled="@busy" />
+                </div>
+            }
+            @if (!game.StartsWith("steam:"))
+            {
+                <div class="field">
+                    <label>Port</label>
+                    <input class="input" type="number" min="1024" max="65535" @bind="port" disabled="@busy" />
+                </div>
+                <div class="field">
+                    <label>Nom affiché aux joueurs</label>
+                    <input class="input" @bind="motd" disabled="@busy" />
+                </div>
+            }
+        </div>
+
+        <label class="check">
+            <input type="checkbox" checked="@beta" disabled="@busy" @onchange="e => ChangeBeta((bool)e.Value)" />
+            @BetaLabel
+        </label>
+        @if (beta && game.StartsWith("steam:"))
+        {
+            <div class="inline">
+                <span>Nom de la branche</span>
+                <input class="input" style="max-width:220px" placeholder="ex : public-test" @bind="branch" disabled="@busy" />
+            </div>
+            <span class="dim small">Le nom vient du jeu : il est indiqué sur sa page Steam ou par ses créateurs (souvent « public-test », « experimental » ou « beta »).</span>
+        }
+        else if (beta)
+        {
+            <span class="dim small">Les versions de test peuvent contenir des bugs ou abîmer le monde : fais des sauvegardes.</span>
+        }
+
+        @if (!game.StartsWith("steam:"))
+        {
+            <label class="check"><input type="checkbox" @bind="eula" disabled="@busy" /> J'accepte l'<a @onclick="() => Native.Open(EulaUrl)" @onclick:stopPropagation="true">EULA de Minecraft</a></label>
+        }
+
+        <div class="notice">@Info</div>
+
+        @if (SteamProfile != null && SteamProfile.RunsWithWine)
+        {
+            @* Linux : pas de serveur natif pour ce jeu *@
+            <div class="notice">
+                Ce jeu n'a pas de serveur Linux officiel : la version Windows est téléchargée et lancée avec Wine.
+                @if (Os.Wine() == null)
+                {
+                    <br /><b>Wine n'est pas installé sur cette machine.</b>
+                    <span>Installe-le avant de démarrer le serveur : <code>@Os.WineInstallHint()</code></span>
+                }
+            </div>
+        }
+
+        @if (busy || status != null)
+        {
+            <div class="stack">
+                @if (progress >= 0) { <div class="progress"><div style="width:@(progress.ToString("0.0", CultureInfo.InvariantCulture))%"></div></div> }
+                <span class="small @(failed ? "" : "dim")" style="@(failed ? "color:var(--red)" : "")">@status</span>
+            </div>
+        }
+
+        <div class="btn-row stretch">
+            <button class="btn green" disabled="@(busy || !Manager.RootFolderValid || (game == "java" && version == null))" @onclick="Create">Créer le serveur</button>
+            <button class="btn ghost" disabled="@busy" @onclick="() => State.Show(View.Home)">Annuler</button>
+        </div>
+    </div>
+    }
+</SideTabs>
+
+@code {
+    private const string EulaUrl = "https://aka.ms/MinecraftEULA";
+    private string game = "java", type = "Paper", name, version, motd = "Un serveur Minecraft", status;
+    private int ram = 4096, port = 25565;
+    private bool eula, busy, failed, beta;
+    private string branch;
+
+    private string BetaLabel => game == "java" ? "Afficher aussi les versions bêta et de test (snapshots, pre-releases, builds bêta)"
+        : game == "bedrock" ? "Installer la version Preview (bêta) de Bedrock"
+        : "Installer une version bêta du jeu (branche Steam)";
+
+    private async Task ChangeBeta(bool value)
+    {
+        beta = value;
+        if (game == "java") await LoadVersions();
+    }
+    private double progress = -1;
+    private List<string> versions = new List<string>();
+    private int versionRequest;
+
+    private GameProfile SteamProfile => game.StartsWith("steam:") ? Profiles.Get(game.Substring(6)) : null;
+
+    private string Info
+    {
+        get
+        {
+            if (game == "java") return "Le serveur est téléchargé depuis PaperMC, Purpur, Mojang ou Fabric. Java est géré automatiquement au démarrage.";
+            if (game == "bedrock") return "La dernière version du serveur Bedrock est téléchargée depuis minecraft.net (environ 100 Mo).";
+            var p = SteamProfile;
+            if (p == null) return "";
+            bool hasCmd = !string.IsNullOrWhiteSpace(App.SteamCmdPath) && System.IO.File.Exists(App.SteamCmdPath);
+            return p.Name + " est installé avec SteamCMD (app " + p.SteamAppId + "), sans compte Steam.\n" +
+                   (hasCmd ? "" : "SteamCMD sera téléchargé automatiquement.\n") +
+                   "Selon le jeu, ça peut prendre plusieurs minutes et plusieurs Go.\n" +
+                   "Les réglages (nom, mot de passe, joueurs max…) se font ensuite dans les onglets Paramètres et Configuration.";
+        }
+    }
+
+    private string mode = "new", template, templateServerName = "";
+    private List<TemplateVm> templates = new List<TemplateVm>();
+
+    private PackInfoVm pack;
+    private string AddonList => pack == null ? "" : string.Join(Environment.NewLine, pack.AddonsToDownload);
+    private string packPath, importName = "";
+
+    private string uploading;
+
+    /// <summary>Version sans écran : le .zip est envoyé depuis le navigateur dans un dossier temporaire du launcher.</summary>
+    private async Task UploadPack(Microsoft.AspNetCore.Components.Forms.InputFileChangeEventArgs args)
+    {
+        var f = args.File;
+        if (f == null) return;
+        string folder = System.IO.Path.Combine(AppSettings.AppDataFolder, "imports");
+        System.IO.Directory.CreateDirectory(folder);
+        string path = System.IO.Path.Combine(folder, Guid.NewGuid().ToString("N").Substring(0, 8) + ".zip");
+        try
+        {
+            uploading = "Envoi… 0 %";
+            using (var input = f.OpenReadStream(50L * 1024 * 1024 * 1024))
+            using (var output = System.IO.File.Create(path))
+            {
+                var buffer = new byte[256 * 1024];
+                long done = 0;
+                int read, lastPercent = -1;
+                while ((read = await input.ReadAsync(buffer, 0, buffer.Length)) > 0)
+                {
+                    await output.WriteAsync(buffer, 0, read);
+                    done += read;
+                    int percent = f.Size > 0 ? (int)(done * 100 / f.Size) : 0;
+                    if (percent != lastPercent) { lastPercent = percent; uploading = "Envoi… " + percent + " %"; StateHasChanged(); }
+                }
+            }
+            pack = ServerPack.ReadInfo(path);
+            packPath = path;
+            importName = FreeName(pack.Name);
+            status = null;
+        }
+        catch (Exception ex)
+        {
+            try { System.IO.File.Delete(path); } catch { }
+            Toasts.Error("Ce fichier ne peut pas être lu : " + ex.Message);
+        }
+        finally { uploading = null; }
+    }
+
+    /// <summary>Supprime le .zip envoyé depuis le navigateur (version sans écran), une fois importé ou abandonné.</summary>
+    private void DeleteUploaded()
+    {
+        if (packPath == null) return;
+        string folder = System.IO.Path.Combine(AppSettings.AppDataFolder, "imports");
+        if (packPath.StartsWith(folder, StringComparison.Ordinal)) { try { System.IO.File.Delete(packPath); } catch { } }
+    }
+
+    private void PickPack()
+    {
+        string path = Native.PickFile("Choisir un serveur exporté", "Serveur exporté (*.zip)|*.zip");
+        if (path == null) return;
+        try
+        {
+            pack = ServerPack.ReadInfo(path);
+            packPath = path;
+            importName = FreeName(pack.Name);
+            status = null;
+        }
+        catch (Exception ex) { Toasts.Error("Ce fichier ne peut pas être lu : " + ex.Message); }
+    }
+
+    private string FreeName(string wanted)
+    {
+        string baseName = string.IsNullOrWhiteSpace(wanted) ? "Serveur importé" : wanted.Trim();
+        string candidate = baseName;
+        int n = 1;
+        while (Manager.Find(candidate) != null || (Manager.RootFolderValid && System.IO.Directory.Exists(System.IO.Path.Combine(App.RootFolder, candidate))))
+            candidate = baseName + " " + (++n);
+        return candidate;
+    }
+
+    private async Task DoImport()
+    {
+        busy = true; failed = false;
+        status = "Import…";
+        try
+        {
+            string name = importName.Trim();
+            string result = await Packs.ImportAsync(packPath, name, text => { status = text; InvokeAsync(StateHasChanged); });
+            DeleteUploaded();
+            status = null;
+            pack = null;
+            StateHasChanged();
+            await Dialogs.Alert("Serveur importé", result);
+            State.SelectServer(Local, name);
+        }
+        catch (Exception ex) { failed = true; status = ex.Message; }
+        finally { busy = false; }
+    }
+
+    private List<SideTab> ModeTabs => new List<SideTab>
+    {
+        new SideTab("new", "⬇", "Télécharger", "Minecraft, Bedrock, jeux Steam",
+            "Le launcher télécharge le serveur du jeu choisi et le prépare : il ne reste plus qu'à le démarrer."),
+        new SideTab("template", "★", "Depuis un modèle", "Tes serveurs déjà réglés",
+            "Un nouveau serveur à partir d'un modèle enregistré : mêmes réglages, mods et plugins.", templates.Count > 0 ? templates.Count.ToString() : null),
+        new SideTab("import", "📦", "Importer", "Fichier .zip exporté",
+            "Un serveur exporté depuis ce launcher ou celui d'un ami, ou le .zip d'un dossier de serveur."),
+    };
+
+    private void ChangeMode(string m)
+    {
+        if (busy) return;
+        if (m == "template") ShowTemplates();
+        else { mode = m; status = null; }
+    }
+
+    private void ShowTemplates()
+    {
+        mode = "template";
+        status = null;
+        templates = Templates.List();
+        if (template == null && templates.Count > 0) PickTemplate(templates[0]);
+    }
+
+    private void PickTemplate(TemplateVm t)
+    {
+        template = t.Name;
+        int n = 1;
+        string candidate = t.Name;
+        while (Manager.Find(candidate) != null || (Manager.RootFolderValid && System.IO.Directory.Exists(System.IO.Path.Combine(App.RootFolder, candidate))))
+            candidate = t.Name + " " + (++n);
+        templateServerName = candidate;
+    }
+
+    private async Task DeleteTemplate(TemplateVm t)
+    {
+        if (!await Dialogs.Confirm("Supprimer le modèle", "Supprimer le modèle « " + t.Name + " » ?\nLes serveurs déjà créés avec ne sont pas touchés.", "Supprimer", true)) return;
+        try
+        {
+            Templates.Delete(t.Name);
+            if (template == t.Name) template = null;
+            templates = Templates.List();
+            Toasts.Success("Modèle supprimé.");
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    private async Task CreateFromTemplate()
+    {
+        busy = true; failed = false;
+        status = "Copie du modèle…";
+        try
+        {
+            string name = templateServerName.Trim();
+            string result = await Templates.CreateFromTemplateAsync(template, name, text => { status = text; InvokeAsync(StateHasChanged); });
+            status = null;
+            StateHasChanged();
+            await Dialogs.Alert("Serveur créé", result);
+            State.SelectServer(Local, name);
+        }
+        catch (Exception ex) { failed = true; status = ex.Message; }
+        finally { busy = false; }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        templates = Templates.List();
+        await ChangeGame("java");
+    }
+
+    private string UniqueName(string baseName)
+    {
+        string n = baseName;
+        if (!Manager.RootFolderValid) return n;
+        for (int i = 2; System.IO.Directory.Exists(System.IO.Path.Combine(App.RootFolder, n)); i++) n = baseName + " " + i;
+        return n;
+    }
+
+    private static int FreePort(int start)
+    {
+        for (int p = start; p < start + 100; p++) if (!PortChecker.IsInUse(p)) return p;
+        return start;
+    }
+
+    private async Task ChangeGame(string value)
+    {
+        game = value ?? "java";
+        status = null; failed = false; progress = -1;
+        if (game == "java")
+        {
+            name = UniqueName("Serveur Minecraft"); port = FreePort(25565); motd = "Un serveur Minecraft";
+            await LoadVersions();
+        }
+        else if (game == "bedrock")
+        {
+            name = UniqueName("Serveur Bedrock"); port = FreePort(19132); motd = "Un serveur Bedrock";
+        }
+        else
+        {
+            var p = SteamProfile;
+            name = UniqueName("Serveur " + (p != null ? p.Name.Split(':')[0] : ""));
+        }
+    }
+
+    private async Task ChangeType(string value)
+    {
+        type = value;
+        await LoadVersions();
+    }
+
+    private async Task LoadVersions()
+    {
+        int request = ++versionRequest;
+        versions = new List<string>();
+        version = null;
+        status = "Chargement des versions…";
+        try
+        {
+            var list = await MinecraftDownloader.GetVersionsAsync(type, beta);
+            if (request != versionRequest) return;
+            versions = list;
+            version = list.FirstOrDefault();
+            status = null;
+        }
+        catch (Exception ex)
+        {
+            if (request != versionRequest) return;
+            status = "Impossible de récupérer les versions : " + ex.Message;
+            failed = true;
+        }
+    }
+
+    private void Status(string text)
+    {
+        InvokeAsync(() => { status = text; StateHasChanged(); });
+    }
+
+    private void Progress(double p)
+    {
+        InvokeAsync(() => { progress = p; StateHasChanged(); });
+    }
+
+    private async Task Create()
+    {
+        string n = (name ?? "").Trim();
+        if (n.Length == 0 || n.IndexOfAny(System.IO.Path.GetInvalidFileNameChars()) >= 0 || n.StartsWith("_") || n.StartsWith("."))
+        {
+            Toasts.Error("Nom de dossier invalide.");
+            return;
+        }
+        string folder = System.IO.Path.Combine(App.RootFolder, n);
+        if (System.IO.Directory.Exists(folder)) { Toasts.Error("Un dossier « " + n + " » existe déjà."); return; }
+        if (!game.StartsWith("steam:") && !eula &&
+            !await Dialogs.Confirm("EULA", "Sans accepter l'EULA de Minecraft, le serveur refusera de démarrer.\nCréer quand même ?", "Créer quand même")) return;
+
+        busy = true; failed = false; progress = -1;
+        try
+        {
+            System.IO.Directory.CreateDirectory(folder);
+            var settings = new ServerSettings();
+            var utf8 = new System.Text.UTF8Encoding(false);
+
+            if (game == "java")
+            {
+                string jar = await MinecraftDownloader.DownloadServerAsync(type, version, folder, Status, beta);
+                settings.AllowUnstable = beta;
+                if (eula) System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "eula.txt"), "# Acceptée depuis le Launcher de serveurs (https://aka.ms/MinecraftEULA)\neula=true\n", utf8);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "server.properties"),
+                    "server-port=" + port + "\nquery.port=" + port + "\nmotd=" + (motd ?? "").Replace("\n", " ") + "\n", utf8);
+                settings.ProfileId = "minecraft-java";
+                settings.Values["RamMax"] = ram.ToString();
+                settings.Values["RamMin"] = Math.Min(1024, ram).ToString();
+                settings.Values["Jar"] = jar;
+            }
+            else if (game == "bedrock")
+            {
+                await GameInstaller.InstallBedrockAsync(folder, Status, Progress, beta);
+                settings.AllowUnstable = beta;
+                string props = System.IO.Path.Combine(folder, "server.properties");
+                if (System.IO.File.Exists(props))
+                {
+                    string text = System.IO.File.ReadAllText(props);
+                    text = System.Text.RegularExpressions.Regex.Replace(text, @"(?m)^server-port=.*$", "server-port=" + port);
+                    text = System.Text.RegularExpressions.Regex.Replace(text, @"(?m)^server-name=.*$", "server-name=" + (motd ?? "").Replace("\n", " "));
+                    System.IO.File.WriteAllText(props, text, utf8);
+                }
+                settings.ProfileId = "minecraft-bedrock";
+            }
+            else
+            {
+                var p = SteamProfile;
+                string steamCmd = await GameInstaller.EnsureSteamCmdAsync(App, Status);
+                Status("Installation de " + p.Name + " avec SteamCMD… (la première fois, SteamCMD se met aussi à jour)");
+                string steamBranch = beta ? (branch ?? "").Trim() : null;
+                if (beta && string.IsNullOrEmpty(steamBranch)) throw new Exception("Indique le nom de la branche bêta, ou décoche la version bêta.");
+                if (!string.IsNullOrEmpty(steamBranch) && !System.Text.RegularExpressions.Regex.IsMatch(steamBranch, @"^[A-Za-z0-9._-]{1,64}$"))
+                    throw new Exception("Nom de branche invalide : seulement des lettres, chiffres, points, tirets et « _ ».");
+                settings.SteamBranch = string.IsNullOrEmpty(steamBranch) ? null : steamBranch;
+                bool ok = await GameInstaller.InstallSteamAppAsync(steamCmd, p.SteamAppId, folder, Status, Progress, p.RunsWithWine, settings.SteamBranch);
+                if (!ok && !System.IO.Directory.EnumerateFiles(folder, "*.exe", System.IO.SearchOption.AllDirectories).Any())
+                    throw new Exception("SteamCMD n'a rien installé. Dernier message : " + status);
+                settings.ProfileId = p.Id;
+            }
+
+            settings.Save(folder);
+            Manager.Scan();
+            Toasts.Success("Serveur « " + n + " » créé ! Clique sur Démarrer pour le lancer.");
+            State.SelectServer(Local, n);
+        }
+        catch (Exception ex)
+        {
+            failed = true;
+            status = "Échec : " + ex.Message;
+            // Le dossier vient d'être créé par l'assistant : on le retire pour ne pas laisser un serveur à moitié installé
+            try { if (System.IO.Directory.Exists(folder)) System.IO.Directory.Delete(folder, true); } catch { }
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

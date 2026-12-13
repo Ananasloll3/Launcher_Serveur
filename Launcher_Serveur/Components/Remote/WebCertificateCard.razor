@@ -1,0 +1,166 @@
+@* Vrai certificat HTTPS (Let's Encrypt) pour l'interface web : plus d'avertissement dans le navigateur *@
+@implements IDisposable
+@inject WebCertificateService Certs
+@inject WebInterface Web
+@inject AppSettings App
+@inject NativeService Native
+@inject DialogService Dialogs
+@inject ToastService Toasts
+
+<div class="card stack">
+    <h3>🔒 Adresse internet et certificat <span class="dim small">(facultatif)</span></h3>
+
+    @if (string.IsNullOrEmpty(App.WebCertMode) && !editing)
+    {
+        <span class="help">
+            Le navigateur affiche « connexion non sécurisée » parce que le certificat est créé par le launcher.
+            Avec une adresse internet et un certificat gratuit (Let's Encrypt), ce message disparaît, et l'adresse
+            reste la même même si l'IP de ta box change.
+        </span>
+        <div class="btn-row"><button class="btn primary" @onclick="StartEditing">Configurer</button></div>
+    }
+    else if (!editing)
+    {
+        var cert = Certs.Current;
+        <div class="bot-status">
+            <span class="dot @(Certs.Busy ? "dot-connecting" : cert != null ? "dot-online" : "")"></span>
+            <span>
+                @if (Certs.Busy) { <text>Demande du certificat en cours…</text> }
+                else if (cert != null) { <text>Certificat Let's Encrypt valable jusqu'au @cert.NotAfter.ToString("dd/MM/yyyy") · renouvelé tout seul</text> }
+                else { <text>Pas encore de certificat</text> }
+            </span>
+        </div>
+        <div class="inline">
+            <code class="grow">@Web.Url(App.WebCertDomain)</code>
+            <button class="btn ghost small" @onclick="CopyUrl">Copier</button>
+        </div>
+        @if (App.WebCertMode == WebCertificateService.ModeDuckDns)
+        {
+            <span class="dim small">
+                Adresse DuckDNS : mise à jour toutes les 5 minutes avec l'IP de ta box@(Certs.LastIpUpdate.HasValue ? " (dernière : " + Certs.LastIpUpdate.Value.ToString("HH:mm") + ")" : "").
+            </span>
+            @if (Certs.LastIpError != null) { <span class="small" style="color:var(--red)">@Certs.LastIpError</span> }
+        }
+        @if (Certs.LastError != null && !Certs.Busy) { <span class="small" style="color:var(--red)">@Certs.LastError</span> }
+        <span class="help">Pour y accéder depuis internet, redirige le port <b>@(Web.IsRunning ? Web.Port : App.WebPort)</b> (TCP) de ta box vers cette machine.</span>
+        @if (log.Count > 0) { <div class="journal">@string.Join("\n", log)</div> }
+        <div class="btn-row">
+            <button class="btn ghost" disabled="@Certs.Busy" @onclick="Obtain">@(cert == null ? "Obtenir le certificat" : "Renouveler maintenant")</button>
+            <button class="btn ghost" disabled="@Certs.Busy" @onclick="StartEditing">Changer</button>
+            <button class="btn ghost danger-text" disabled="@Certs.Busy" @onclick="Disable">Désactiver</button>
+        </div>
+    }
+    else
+    {
+        <div class="stack" style="gap:4px">
+            <label class="check"><input type="radio" name="certmode" checked="@(mode == WebCertificateService.ModeDuckDns)" @onchange="() => mode = WebCertificateService.ModeDuckDns" />
+                <b>Adresse gratuite DuckDNS</b> <span class="dim">(recommandé : xxx.duckdns.org, rien d'autre à ouvrir)</span></label>
+            <label class="check"><input type="radio" name="certmode" checked="@(mode == WebCertificateService.ModeDomain)" @onchange="() => mode = WebCertificateService.ModeDomain" />
+                <b>Mon propre domaine</b> <span class="dim">(le port 80 doit arriver sur cette machine)</span></label>
+        </div>
+
+        @if (mode == WebCertificateService.ModeDuckDns)
+        {
+            <span class="help">
+                1. Va sur <a href="https://www.duckdns.org" target="_blank" rel="noopener noreferrer">duckdns.org</a>, connecte-toi (Google, GitHub…)
+                et ajoute un nom, par exemple <b>monserveur</b>.<br />
+                2. Recopie ce nom et le <b>token</b> affiché en haut de la page DuckDNS. Aucun port en plus à ouvrir pour le certificat.
+            </span>
+            <div class="form-grid">
+                <div class="field">
+                    <label>Nom DuckDNS</label>
+                    <div class="inline"><input class="input grow" @bind="duckName" placeholder="monserveur" /><span class="dim">.duckdns.org</span></div>
+                </div>
+                <div class="field">
+                    <label>Token DuckDNS</label>
+                    <input class="input" type="password" @bind="duckToken" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" autocomplete="off" />
+                </div>
+            </div>
+        }
+        else
+        {
+            <span class="help">
+                Le domaine doit pointer vers l'IP publique de ta box (enregistrement A), et le port <b>80</b> (TCP)
+                doit être redirigé vers cette machine : Let's Encrypt s'en sert pour vérifier que le domaine est à toi.
+            </span>
+            <div class="field">
+                <label>Domaine</label>
+                <input class="input" @bind="domain" placeholder="serveur.mondomaine.fr" />
+            </div>
+        }
+
+        <label class="check"><input type="checkbox" @bind="terms" />
+            J'accepte les <a href="https://letsencrypt.org/repository/" target="_blank" rel="noopener noreferrer">conditions de Let's Encrypt</a> (service gratuit qui délivre le certificat)</label>
+
+        @if (log.Count > 0) { <div class="journal">@string.Join("\n", log)</div> }
+
+        <div class="btn-row">
+            <button class="btn primary" disabled="@(Certs.Busy || !terms)" @onclick="SaveAndObtain">@(Certs.Busy ? "Demande en cours…" : "Obtenir le certificat")</button>
+            <button class="btn ghost" disabled="@Certs.Busy" @onclick="() => { editing = false; log.Clear(); }">Annuler</button>
+        </div>
+    }
+</div>
+
+@code {
+    private bool editing, terms;
+    private string mode = WebCertificateService.ModeDuckDns;
+    private string duckName, duckToken, domain;
+    private readonly List<string> log = new List<string>();
+
+    protected override void OnInitialized() { Certs.Changed += OnChanged; }
+    public void Dispose() { Certs.Changed -= OnChanged; }
+    private void OnChanged() { InvokeAsync(StateHasChanged); }
+
+    private void StartEditing()
+    {
+        editing = true;
+        log.Clear();
+        mode = App.WebCertMode ?? WebCertificateService.ModeDuckDns;
+        if (App.WebCertMode == WebCertificateService.ModeDuckDns) duckName = WebCertificateService.DuckDnsName(App.WebCertDomain);
+        if (App.WebCertMode == WebCertificateService.ModeDomain) domain = App.WebCertDomain;
+        terms = !string.IsNullOrEmpty(App.WebCertMode);
+    }
+
+    private async Task SaveAndObtain()
+    {
+        string error = mode == WebCertificateService.ModeDuckDns
+            ? Certs.ConfigureDuckDns(duckName, duckToken)
+            : Certs.ConfigureDomain(domain);
+        if (error != null) { Toasts.Error(error); return; }
+        duckToken = null;
+        editing = false;
+        await Obtain();
+    }
+
+    private async Task Obtain()
+    {
+        log.Clear();
+        string error = await Certs.ObtainAsync(line => { log.Add(line); InvokeAsync(StateHasChanged); });
+        if (error == null)
+        {
+            log.Clear();
+            string how = Web.FullUi
+                ? "Pour un lien personnel avec cette adresse, tape « lsrv link » dans le terminal du serveur."
+                : "Le lien personnel et les invitations peuvent maintenant utiliser cette adresse (choisis « Adresse internet »).";
+            await Dialogs.Alert("Certificat installé", "L'interface est maintenant accessible sur " + Web.Url(App.WebCertDomain)
+                + " sans avertissement du navigateur.\n\nPense à rediriger le port " + (Web.IsRunning ? Web.Port : App.WebPort)
+                + " (TCP) de ta box vers cette machine.\n" + how);
+        }
+        StateHasChanged();
+    }
+
+    private void CopyUrl()
+    {
+        if (Native.Copy(Web.Url(App.WebCertDomain))) Toasts.Success("Adresse copiée.");
+    }
+
+    private async Task Disable()
+    {
+        if (!await Dialogs.Confirm("Désactiver le certificat",
+                "L'interface reprendra le certificat du launcher (avertissement dans le navigateur), et l'adresse DuckDNS ne sera plus mise à jour.",
+                "Désactiver")) return;
+        Certs.Disable();
+        log.Clear();
+        Toasts.Success("Certificat désactivé.");
+    }
+}

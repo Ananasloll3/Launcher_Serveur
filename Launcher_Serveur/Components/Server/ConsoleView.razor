@@ -1,0 +1,155 @@
+@* Les lignes de la console. Composant séparé : il ne se redessine que si les lignes, le filtre ou les couleurs changent
+   (pas à chaque frappe dans la zone de commande ni à chaque mise à jour des statistiques). *@
+@using System.Runtime.CompilerServices
+@inject IJSRuntime JS
+
+<div class="console @(Colors ? "" : "no-colors")" @ref="consoleEl">
+    @{ var shown = Visible(out int hidden); }
+    @if (hidden > 0)
+    {
+        <button class="console-more" @onclick="ShowMore">⬆ @hidden ligne@(hidden > 1 ? "s" : "") plus ancienne@(hidden > 1 ? "s" : "") — en afficher @Math.Min(hidden, Step) de plus</button>
+    }
+    @if (shown.Count == 0)
+    {
+        <div class="empty">@(string.IsNullOrEmpty(Filter) ? "La console est vide. Démarre le serveur pour voir ses messages ici." : "Aucune ligne ne contient « " + Filter + " ».")</div>
+    }
+    @foreach (var l in shown)
+    {
+        @* @key : quand une ligne arrive et qu'une ancienne sort, seules ces deux lignes changent dans la page *@
+        <div @key="l" class="ln @Css(l)">@foreach (var sp in Spans(l))
+            {
+                if (sp.Link != null)
+                {
+                    <a href="@sp.Link" target="_blank" rel="noopener noreferrer" style="@Style(sp)" title="Ouvrir dans le navigateur">@Highlight(sp.Text)</a>
+                }
+                else if (sp.Color != null || sp.Bold || sp.Italic || sp.Underline || sp.Strike)
+                {
+                    <span style="@Style(sp)">@Highlight(sp.Text)</span>
+                }
+                else
+                {
+                    @Highlight(sp.Text)
+                }
+            }</div>
+    }
+</div>
+
+@code {
+    [Parameter] public List<LineVm> Lines { get; set; }
+    [Parameter] public int Version { get; set; }
+    [Parameter] public string Filter { get; set; }
+    [Parameter] public bool Colors { get; set; } = true;
+    [Parameter] public bool AutoScroll { get; set; } = true;
+    /// <summary>Change quand on passe à un autre serveur (remet l'affichage à zéro).</summary>
+    [Parameter] public string ResetKey { get; set; }
+
+    /// <summary>Lignes affichées au départ : assez pour suivre, assez peu pour rester fluide.</summary>
+    private const int Initial = 400, Step = 1000;
+    private int limit = Initial;
+
+    private ElementReference consoleEl;
+    private int renderedVersion = -1, renderedLimit = -1;
+    private string renderedFilter, renderedReset;
+    private bool renderedColors = true, renderedAuto = true, scrollPending = true, forceRender;
+
+    private static readonly ConditionalWeakTable<LineVm, List<ConsoleSpan>> parsed = new ConditionalWeakTable<LineVm, List<ConsoleSpan>>();
+
+    protected override void OnParametersSet()
+    {
+        if (ResetKey != renderedReset) { limit = Initial; scrollPending = true; }
+        if (Filter != renderedFilter) limit = Initial;
+        if (!AutoScroll) renderedAuto = false;
+        if ((Version != renderedVersion || !renderedAuto) && AutoScroll) scrollPending = true;
+    }
+
+    protected override bool ShouldRender()
+    {
+        return forceRender || Version != renderedVersion || Filter != renderedFilter || Colors != renderedColors || limit != renderedLimit || ResetKey != renderedReset || (AutoScroll && !renderedAuto);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        renderedVersion = Version; renderedFilter = Filter; renderedColors = Colors; renderedLimit = limit; renderedReset = ResetKey; renderedAuto = AutoScroll;
+        forceRender = false;
+        if (scrollPending && AutoScroll)
+        {
+            scrollPending = false;
+            try { await JS.InvokeVoidAsync("launcher.scrollToBottom", consoleEl); } catch { }
+        }
+    }
+
+    /// <summary>Redessine même si rien n'a changé (ex : activation du défilement automatique).</summary>
+    public void Refresh(bool scroll)
+    {
+        forceRender = true;
+        if (scroll) scrollPending = true;
+        StateHasChanged();
+    }
+
+    private void ShowMore()
+    {
+        limit += Step;
+        scrollPending = false;
+    }
+
+    private List<LineVm> Visible(out int hidden)
+    {
+        var src = Lines ?? new List<LineVm>();
+        List<LineVm> list;
+        if (string.IsNullOrWhiteSpace(Filter)) list = src;
+        else list = src.Where(l => l.Text != null && ConsoleText.Strip(l.Text).IndexOf(Filter, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+        hidden = Math.Max(0, list.Count - limit);
+        return hidden > 0 ? list.GetRange(hidden, limit) : list;
+    }
+
+    private static List<ConsoleSpan> Spans(LineVm l)
+    {
+        return parsed.GetValue(l, x => ConsoleText.HasFormatting(x.Text)
+            ? ConsoleText.Parse(x.Text)
+            : new List<ConsoleSpan> { new ConsoleSpan { Text = x.Text ?? "" } });
+    }
+
+    private string Style(ConsoleSpan s)
+    {
+        if (!Colors) return "";
+        var css = new System.Text.StringBuilder();
+        if (s.Color != null) css.Append("color:").Append(s.Color).Append(';');
+        if (s.Bold) css.Append("font-weight:700;");
+        if (s.Italic) css.Append("font-style:italic;");
+        if (s.Underline || s.Strike) css.Append("text-decoration:").Append(s.Underline ? "underline " : "").Append(s.Strike ? "line-through" : "").Append(';');
+        return css.ToString();
+    }
+
+    // Surligne le texte recherché
+    private RenderFragment Highlight(string text) => builder =>
+    {
+        if (string.IsNullOrWhiteSpace(Filter) || string.IsNullOrEmpty(text)) { builder.AddContent(0, text); return; }
+        int pos = 0, seq = 0;
+        while (true)
+        {
+            int i = text.IndexOf(Filter, pos, StringComparison.OrdinalIgnoreCase);
+            if (i < 0) break;
+            builder.AddContent(seq++, text.Substring(pos, i - pos));
+            builder.OpenElement(seq++, "mark");
+            builder.AddContent(seq++, text.Substring(i, Filter.Length));
+            builder.CloseElement();
+            pos = i + Filter.Length;
+        }
+        builder.AddContent(seq, text.Substring(pos));
+    };
+
+    private static string Css(LineVm l)
+    {
+        switch (l.Kind)
+        {
+            case LineKind.Info: return "k-Info";
+            case LineKind.Warning: return "k-Warning";
+            case LineKind.Command: return "k-Command";
+            case LineKind.Error: return "k-Error";
+        }
+        string t = l.Text ?? "";
+        if (t.Contains("ERROR") || t.Contains("SEVERE") || t.Contains("Exception")) return "err";
+        if (t.Contains("WARN")) return "warn";
+        return "";
+    }
+}

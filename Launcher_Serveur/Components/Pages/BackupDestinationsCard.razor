@@ -1,0 +1,240 @@
+@* Paramètres → Sauvegardes externes : copier les sauvegardes ailleurs que sur ce PC *@
+@implements IDisposable
+@inject AppSettings App
+@inject OffsiteBackupService Offsite
+@inject NativeService Native
+@inject ToastService Toasts
+@inject DialogService Dialogs
+
+<div class="card stack">
+    <h3>☁ Sauvegardes externes</h3>
+    <span class="dim small">Chaque nouvelle sauvegarde est aussi copiée automatiquement à ces endroits. Si le PC tombe en panne ou que le disque meurt, tes mondes sont à l'abri.</span>
+
+    @if (Offsite.Destinations.Count == 0)
+    {
+        <div class="notice">Aucune destination pour l'instant. Ajoute un dossier partagé, un disque externe, ton Google Drive / OneDrive / Dropbox, ou un drive en ligne (WebDAV).</div>
+    }
+    else
+    {
+        <div class="list">
+            @foreach (var d in Offsite.Destinations)
+            {
+                var dest = d;
+                <div class="row">
+                    <span class="file-icon">@(dest.Type == "webdav" ? "🌐" : "📁")</span>
+                    <div class="main-col">
+                        <b>@dest.Name</b>
+                        <span class="dim small mono">@dest.Describe()</span>
+                        <span class="small">
+                            @if (dest.LastError != null) { <span style="color:var(--red)">⚠ @dest.LastError</span> }
+                            else if (dest.LastSuccess != null) { <span style="color:var(--green)">✓ Dernière copie le @dest.LastSuccess.Value.ToString("dd/MM à HH:mm")</span> }
+                            else { <span class="dim">Pas encore de copie</span> }
+                            <span class="dim"> · garde @(dest.KeepCount == 0 ? "toutes les sauvegardes" : dest.KeepCount + " sauvegardes par serveur")</span>
+                        </span>
+                    </div>
+                    <label class="switch" title="Activer / désactiver"><input type="checkbox" checked="@dest.Enabled" @onchange="e => Toggle(dest, (bool)e.Value)" /></label>
+                    <button class="btn ghost small" disabled="@(busy != null)" title="Envoyer les sauvegardes qui n'y sont pas encore" @onclick="() => Sync(dest)">⇪ Tout envoyer</button>
+                    <button class="btn ghost small" @onclick="() => Edit(dest)">Modifier</button>
+                    <button class="btn ghost small" title="Retirer" @onclick="() => Remove(dest)">🗑</button>
+                </div>
+            }
+        </div>
+    }
+    @if (!string.IsNullOrEmpty(Offsite.Current)) { <span class="dim small">⏳ Envoi en cours : @Offsite.Current@(Offsite.Pending > 0 ? " (+" + Offsite.Pending + " en attente)" : "")</span> }
+    <div class="btn-row"><button class="btn primary" @onclick="Add">＋ Ajouter une destination</button></div>
+</div>
+
+@if (editing != null)
+{
+    <Modal Title="@(isNew ? "Nouvelle destination" : "Modifier « " + editing.Name + " »")" OnClose="() => editing = null">
+        <ChildContent>
+            <div class="segmented" style="align-self:flex-start">
+                <button class="@(editing.Type == "folder" ? "active" : "")" @onclick='() => editing.Type = "folder"'>📁 Dossier</button>
+                <button class="@(editing.Type == "webdav" ? "active" : "")" @onclick='() => editing.Type = "webdav"'>🌐 Drive en ligne (WebDAV)</button>
+            </div>
+            <div class="field">
+                <label>Nom</label>
+                <input class="input" @bind="editing.Name" placeholder="@(editing.Type == "folder" ? "ex : Google Drive, NAS du salon" : "ex : Nextcloud, kDrive")" />
+            </div>
+            @if (editing.Type == "folder")
+            {
+                <div class="field">
+                    <label>Dossier</label>
+                    <div class="inline">
+                        <input class="input grow" @bind="editing.Path" placeholder="ex : \\NAS\Sauvegardes  ou  G:\Mon Drive\Launcher" />
+                        @if (Native.IsDesktop) { <button class="btn ghost" @onclick="Browse">Parcourir…</button> }
+                    </div>
+                    <span class="help">Un dossier réseau (\\NAS\partage), un disque externe, ou le dossier d'un drive installé sur ce PC : il s'occupe ensuite de l'envoyer en ligne.</span>
+                </div>
+                @if (cloud.Count > 0)
+                {
+                    <div class="field">
+                        <label>Trouvés sur ce PC</label>
+                        <div class="btn-row">
+                            @foreach (var c in cloud)
+                            {
+                                var item = c;
+                                <button class="btn ghost small" @onclick="() => UseCloud(item)">@item.Key</button>
+                            }
+                        </div>
+                    </div>
+                }
+            }
+            else
+            {
+                <div class="field">
+                    <label>Adresse WebDAV</label>
+                    <input class="input mono" @bind="editing.Url" placeholder="https://…" />
+                    <details class="help">
+                        <summary>Où trouver l'adresse ?</summary>
+                        <div class="small" style="line-height:1.7">
+                            <b>Nextcloud</b> : https://ton-serveur/remote.php/dav/files/IDENTIFIANT/Sauvegardes<br />
+                            <b>kDrive (Infomaniak)</b> : https://ID-KDRIVE.connect.kdrive.infomaniak.com/Sauvegardes<br />
+                            <b>pCloud</b> : https://ewebdav.pcloud.com/Sauvegardes (compte en Europe) ou https://webdav.pcloud.com/Sauvegardes<br />
+                            <b>Koofr</b> : https://app.koofr.net/dav/Koofr/Sauvegardes<br />
+                            <b>NAS Synology / QNAP</b> : active WebDAV dans le NAS, puis https://adresse-du-nas:5006/Sauvegardes<br />
+                            Google Drive et OneDrive ne proposent pas WebDAV : utilise plutôt « Dossier » avec leur application installée sur ce PC.
+                        </div>
+                    </details>
+                </div>
+                <div class="form-grid">
+                    <div class="field"><label>Identifiant</label><input class="input" @bind="editing.User" autocomplete="off" /></div>
+                    <div class="field">
+                        <label>Mot de passe @(isNew || string.IsNullOrEmpty(editing.ProtectedPassword) ? "" : "(laisser vide = inchangé)")</label>
+                        <input class="input" type="password" @bind="password" autocomplete="new-password" />
+                    </div>
+                </div>
+                <span class="help">Conseil : crée un « mot de passe d'application » dans les réglages de ton drive. Le mot de passe est chiffré avec ton compte Windows.</span>
+            }
+            <div class="inline">
+                <span>Garder</span>
+                <input class="input narrow" type="number" min="0" max="1000" @bind="editing.KeepCount" />
+                <span>sauvegardes par serveur sur cette destination (0 = toutes)</span>
+            </div>
+            @if (testResult != null) { <div class="notice @(testOk ? "" : "error")">@testResult</div> }
+        </ChildContent>
+        <Actions>
+            <button class="btn ghost" disabled="@testing" @onclick="Test">@(testing ? "Test…" : "Tester")</button>
+            <button class="btn ghost" @onclick="() => editing = null">Annuler</button>
+            <button class="btn green" disabled="@testing" @onclick="Save">Enregistrer</button>
+        </Actions>
+    </Modal>
+}
+
+@code {
+    private BackupDestination editing, original;
+    private bool isNew, testing, testOk;
+    private string password, testResult, busy;
+    private List<KeyValuePair<string, string>> cloud = new List<KeyValuePair<string, string>>();
+
+    protected override void OnInitialized() => Offsite.Changed += OnChanged;
+    public void Dispose() => Offsite.Changed -= OnChanged;
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    private void Add()
+    {
+        original = null;
+        isNew = true;
+        editing = new BackupDestination { Name = "", Type = "folder", KeepCount = 10 };
+        Open();
+    }
+
+    private void Edit(BackupDestination d)
+    {
+        original = d;
+        isNew = false;
+        editing = new BackupDestination
+        {
+            Id = d.Id, Name = d.Name, Type = d.Type, Path = d.Path, Url = d.Url, User = d.User,
+            ProtectedPassword = d.ProtectedPassword, Enabled = d.Enabled, KeepCount = d.KeepCount,
+        };
+        Open();
+    }
+
+    private void Open()
+    {
+        password = "";
+        testResult = null;
+        try { cloud = BackupTargets.DetectCloudFolders(); } catch { cloud = new List<KeyValuePair<string, string>>(); }
+    }
+
+    private void UseCloud(KeyValuePair<string, string> c)
+    {
+        editing.Path = System.IO.Path.Combine(c.Value, "Launcher_Serveur - sauvegardes");
+        if (string.IsNullOrWhiteSpace(editing.Name)) editing.Name = c.Key;
+    }
+
+    private void Browse()
+    {
+        string folder = Native.PickFolder("Dossier où copier les sauvegardes", editing.Path);
+        if (folder != null) editing.Path = folder;
+    }
+
+    private BackupDestination Prepared()
+    {
+        var d = editing;
+        if (!string.IsNullOrEmpty(password)) d.ProtectedPassword = Secrets.Protect(password);
+        d.Name = string.IsNullOrWhiteSpace(d.Name) ? (d.Type == "webdav" ? "Drive en ligne" : "Dossier") : d.Name.Trim();
+        d.Path = d.Path?.Trim();
+        d.Url = d.Url?.Trim();
+        d.KeepCount = Math.Max(0, Math.Min(1000, d.KeepCount));
+        return d;
+    }
+
+    private async Task Test()
+    {
+        testing = true;
+        testResult = null;
+        try
+        {
+            await BackupTargets.For(Prepared()).TestAsync();
+            testOk = true;
+            testResult = "✓ Ça marche : le launcher peut écrire à cet endroit.";
+        }
+        catch (Exception ex) { testOk = false; testResult = ex.Message; }
+        finally { testing = false; }
+    }
+
+    private async Task Save()
+    {
+        var d = Prepared();
+        try { BackupTargets.For(d); }
+        catch (Exception ex) { testOk = false; testResult = ex.Message; return; }
+        if (isNew) App.BackupDestinations.Add(d);
+        else
+        {
+            int i = App.BackupDestinations.IndexOf(original);
+            d.LastSuccess = original.LastSuccess;
+            if (i >= 0) App.BackupDestinations[i] = d;
+        }
+        App.Save();
+        editing = null;
+        if (isNew && await Dialogs.Confirm("Destination ajoutée", "Envoyer tout de suite les sauvegardes déjà faites vers « " + d.Name + " » ?", "Envoyer"))
+            await Sync(d);
+    }
+
+    private void Toggle(BackupDestination d, bool enabled)
+    {
+        d.Enabled = enabled;
+        App.Save();
+    }
+
+    private async Task Remove(BackupDestination d)
+    {
+        if (!await Dialogs.Confirm("Retirer", "Ne plus copier les sauvegardes vers « " + d.Name + " » ?\nLes copies déjà faites là-bas ne sont pas effacées.", "Retirer", true)) return;
+        App.BackupDestinations.Remove(d);
+        App.Save();
+    }
+
+    private async Task Sync(BackupDestination d)
+    {
+        busy = d.Id;
+        try
+        {
+            int n = await Offsite.SyncAsync(d);
+            Toasts.Show(n == 0 ? "« " + d.Name + " » est déjà à jour." : n + " sauvegarde(s) en cours d'envoi vers « " + d.Name + " ».");
+        }
+        catch (Exception ex) { Toasts.Error("« " + d.Name + " » : " + ex.Message); }
+        finally { busy = null; }
+    }
+}

@@ -1,0 +1,217 @@
+@implements IDisposable
+@inject AppSettings App
+@inject RemoteHost RemoteHost
+@inject LocalServerHost Local
+@inject ToastService Toasts
+@inject AppState State
+
+<SideTabs Tabs="Tabs" Active="@Tab" ActiveChanged="t => State.SetTab(PageKey, t)">
+    @switch (Tab)
+    {
+        case "people":
+            <UsersPanel Host="Local" />
+            break;
+        case "web":
+            <WebAccessCard />
+
+            <WebCertificateCard />
+            break;
+        case "journal":
+            <div class="card stack">
+                <h3>📜 Dernières actions</h3>
+                <div class="journal">@string.Join("\n", journal)</div>
+            </div>
+            break;
+        default:
+            <div class="card stack">
+                <h3>🔌 Accès à distance</h3>
+                <div class="inline">
+                    <label class="switch"><input type="checkbox" checked="@RemoteHost.IsRunning" @onchange="Toggle" /> Activer l'accès à distance</label>
+                    @if (RemoteHost.IsRunning)
+                    {
+                        <span class="badge online">● En écoute sur le port @RemoteHost.Port — @RemoteHost.GetSessions().Count connecté(s)</span>
+                    }
+                </div>
+                <div class="form-grid">
+                    <div class="field">
+                        <label>Port</label>
+                        <input class="input" type="number" min="1024" max="65535" @bind="port" disabled="@RemoteHost.IsRunning" />
+                    </div>
+                    <div class="field">
+                        <label>Nom affiché chez tes amis</label>
+                        <input class="input" @bind="hostName" @bind:after="SaveName" placeholder="@Environment.MachineName" />
+                    </div>
+                </div>
+                <div class="btn-row">
+                    @if (Os.Windows) { <button class="btn ghost" @onclick="Firewall">🛡 Autoriser dans le pare-feu Windows</button> }
+                    <button class="btn ghost" disabled="@upnpBusy" @onclick="Upnp">📡 Ouvrir le port sur la box (UPnP)</button>
+                </div>
+                <div class="dim small">
+                    Tes amis administrent tes serveurs depuis leur propre launcher, selon le rôle que tu leur donnes.
+                    Tout est chiffré, et chaque action est notée dans le journal.
+                </div>
+            </div>
+            <div class="card stack">
+                <div class="card-title"><h3 class="grow">📍 Comment te joindre</h3><button class="btn ghost small" @onclick="LoadAddresses">Actualiser</button></div>
+                <div class="dim small">Ces adresses sont mises dans chaque code d'invitation : le launcher de ton ami les essaie une par une.</div>
+                @if (addresses == null) { <div class="dim">Recherche des adresses…</div> }
+                else
+                {
+                    <div class="list">
+                        @foreach (var a in addresses)
+                        {
+                            var addr = a;
+                            <div class="row">
+                                <span class="badge">@a.Method</span>
+                                <div class="main-col">
+                                    <span class="mono">@a.Address@(a.Address.Contains(":") ? "" : ":" + port)</span>
+                                    <span class="dim small">@Explain(a.Method)</span>
+                                </div>
+                                @if (a.Method == ConnectionMethods.Custom)
+                                {
+                                    <button class="btn ghost small" @onclick="() => RemoveCustom(addr.Address)">Retirer</button>
+                                }
+                            </div>
+                        }
+                        @if (!addresses.Any(a => a.Method != ConnectionMethods.Lan && a.Method != ConnectionMethods.Direct && a.Method != ConnectionMethods.Custom))
+                        {
+                            <div class="notice">Pas de VPN détecté : si tu ne peux pas ouvrir de port sur ta box, installe Hamachi, Radmin VPN, ZeroTier ou Tailscale (gratuits).</div>
+                        }
+                    </div>
+                }
+                <div class="field">
+                    <label>Ajouter une adresse perso (tunnel playit.gg / ngrok, nom de domaine…)</label>
+                    <div class="inline">
+                        <input class="input grow" @bind="custom" placeholder="exemple.playit.gg:12345" />
+                        <button class="btn ghost" @onclick="AddCustom">Ajouter</button>
+                    </div>
+                </div>
+            </div>
+            break;
+    }
+</SideTabs>
+
+@code {
+    private const string PageKey = "Share";
+    private string Tab => State.TabOf(PageKey, "access");
+
+    private List<SideTab> Tabs => new List<SideTab>
+    {
+        new SideTab("access", "📡", "Accès à distance", RemoteHost.IsRunning ? "Activé" : "Désactivé",
+            "Laisse des amis, ou tes autres machines, gérer tes serveurs depuis leur propre launcher. Tout est chiffré."),
+        new SideTab("people", "👥", "Personnes autorisées", "Invitations et rôles",
+            "Qui peut se connecter et ce que chacun a le droit de faire. Chaque personne reçoit un code à coller dans son launcher.",
+            RemoteHost.GetSessions().Count > 0 ? RemoteHost.GetSessions().Count + " en ligne" : null),
+        new SideTab("web", "🌐", "Interface web", "Navigateur, téléphone",
+            "Gérer tes serveurs depuis un navigateur ou un téléphone, sans installer le launcher."),
+        new SideTab("journal", "📜", "Journal", "Qui a fait quoi",
+            "Toutes les actions faites à distance, avec la personne et l'heure."),
+    };
+
+    private int port;
+    private string hostName, custom;
+    private bool upnpBusy;
+    private List<AddressInfo> addresses;
+    private List<string> journal = new List<string>();
+
+    // L'onglet peut être changé d'ailleurs (lien « Paramètres → … », tests) : on suit l'état
+    private void OnState() => InvokeAsync(StateHasChanged);
+
+    protected override async Task OnInitializedAsync()
+    {
+        State.Changed += OnState;
+        port = RemoteHost.IsRunning ? RemoteHost.Port : App.RemotePort;
+        hostName = App.RemoteHostName;
+        journal = RemoteHost.ReadJournal(300);
+        RemoteHost.Audit += OnAudit;
+        RemoteHost.SessionsChanged += OnSessions;
+        await LoadAddresses();
+    }
+
+    public void Dispose()
+    {
+        State.Changed -= OnState;
+        RemoteHost.Audit -= OnAudit;
+        RemoteHost.SessionsChanged -= OnSessions;
+    }
+
+    private void OnAudit(string line) => InvokeAsync(() => { journal.Add(line); if (journal.Count > 500) journal.RemoveAt(0); StateHasChanged(); });
+    private void OnSessions() => InvokeAsync(StateHasChanged);
+
+    private static string Explain(string method)
+    {
+        switch (method)
+        {
+            case ConnectionMethods.Lan: return "Pour les personnes sur la même box que toi.";
+            case ConnectionMethods.Direct: return "Par Internet : il faut ouvrir le port sur ta box (bouton UPnP ou redirection manuelle).";
+            case ConnectionMethods.Custom: return "Adresse ajoutée à la main.";
+            case "Hamachi": return "Ton ami doit rejoindre ton réseau Hamachi.";
+            case "Radmin VPN": return "Ton ami doit rejoindre ton réseau Radmin VPN.";
+            case "ZeroTier": return "Ton ami doit rejoindre le même réseau ZeroTier.";
+            case "Tailscale": return "Partage ta machine avec ton ami dans Tailscale.";
+            default: return "";
+        }
+    }
+
+    private async Task LoadAddresses()
+    {
+        addresses = null;
+        StateHasChanged();
+        addresses = await ConnectionMethods.GetAllAsync(App.RemoteCustomAddresses);
+    }
+
+    private void Toggle(ChangeEventArgs e)
+    {
+        if ((bool)e.Value)
+        {
+            App.RemotePort = port;
+            if (!RemoteHost.Start(port)) { Toasts.Error("Impossible d'activer l'accès à distance : " + RemoteHost.LastError); return; }
+            App.RemoteEnabled = true;
+            Toasts.Success("Accès à distance activé.");
+        }
+        else
+        {
+            RemoteHost.Stop();
+            App.RemoteEnabled = false;
+        }
+        App.Save();
+        State.Raise();
+    }
+
+    private void SaveName()
+    {
+        App.RemoteHostName = (hostName ?? "").Trim();
+        App.Save();
+    }
+
+    private void Firewall()
+    {
+        string err = ConnectionMethods.AddFirewallRule(port, "TCP", "Launcher de serveurs - accès à distance (" + port + ")");
+        if (err == null) Toasts.Success("Le port " + port + " est autorisé dans le pare-feu."); else Toasts.Error(err);
+    }
+
+    private async Task Upnp()
+    {
+        upnpBusy = true;
+        string err = await ConnectionMethods.OpenPortUpnpAsync(port, "TCP", "Launcher de serveurs");
+        upnpBusy = false;
+        if (err == null) Toasts.Success("Le port " + port + " est ouvert sur la box : l'accès « Direct (Internet) » devrait marcher.");
+        else Toasts.Error(err);
+    }
+
+    private async Task AddCustom()
+    {
+        if (string.IsNullOrWhiteSpace(custom)) return;
+        App.RemoteCustomAddresses.Add(custom.Trim());
+        App.Save();
+        custom = "";
+        await LoadAddresses();
+    }
+
+    private async Task RemoveCustom(string address)
+    {
+        App.RemoteCustomAddresses.Remove(address);
+        App.Save();
+        await LoadAddresses();
+    }
+}

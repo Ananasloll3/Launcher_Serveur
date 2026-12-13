@@ -1,0 +1,337 @@
+@* Gestionnaire de mods / plugins (Minecraft Java : Modrinth, Hangar, SpigotMC, CurseForge) *@
+@inject ToastService Toasts
+@inject DialogService Dialogs
+
+@if (data == null)
+{
+    <div class="dim">@(loadError ?? "Chargement…")</div>
+}
+else if (!data.Context.Supported)
+{
+    <div class="card stack">
+        <h3>Mods et plugins</h3>
+        <div class="notice" style="white-space:pre-line">@data.Context.Reason</div>
+    </div>
+}
+else
+{
+    var ctx = data.Context;
+    <div class="stack">
+        <div class="addon-head">
+            <div>
+                <h3>@ctx.Label pour @ctx.LoaderName @ctx.GameVersion</h3>
+                <span class="dim small">Seuls les @ctx.Label.ToLower() compatibles avec ce serveur sont proposés · dossier « @ctx.FolderName »</span>
+            </div>
+            <div class="segmented">
+                <button class="@(view == "installed" ? "active" : "")" @onclick='() => view = "installed"'>Installés (@data.Installed.Count)</button>
+                <button class="@(view == "search" ? "active" : "")" @onclick="OpenSearch">＋ Ajouter</button>
+            </div>
+        </div>
+
+        @if (Summary != null && Summary.Alive)
+        {
+            <div class="notice">Le serveur tourne : les changements seront pris en compte au prochain redémarrage.</div>
+        }
+
+        @if (view == "installed")
+        {
+            <div class="btn-row">
+                <button class="btn ghost" disabled="@busyAll" @onclick="CheckUpdates">🔄 Rechercher les mises à jour</button>
+                @if (UpdateCount > 0)
+                {
+                    <button class="btn green" disabled="@busyAll" @onclick="() => UpdateAll()">⬆ Tout mettre à jour (@UpdateCount)</button>
+                }
+                @if (busyAll) { <span class="dim small">@busyText</span> }
+                else if (data.UpdatesChecked && UpdateCount == 0 && data.Installed.Count > 0) { <span class="dim small">✓ Tout est à jour.</span> }
+            </div>
+
+            @if (data.Installed.Count == 0)
+            {
+                <div class="card empty-state">
+                    <div class="big">🧩</div>
+                    <b>Aucun @ctx.Label.ToLower().TrimEnd('s') installé</b>
+                    <span class="dim">Clique sur « ＋ Ajouter » pour parcourir le catalogue.</span>
+                </div>
+            }
+            else
+            {
+                <div class="list">
+                    @foreach (var a in data.Installed)
+                    {
+                        var addon = a;
+                        bool working = busy.Contains(addon.FileName);
+                        <div class="row addon @(addon.Enabled ? "" : "disabled")">
+                            <AddonIcon Url="@addon.IconUrl" Title="@addon.Title" />
+                            <div class="main-col">
+                                <b>@addon.Title</b>
+                                <span class="dim small">
+                                    @if (addon.Source != null) { <span class="src-badge src-@addon.Source">@AddonSources.Label(addon.Source)</span> }
+                                    @(addon.VersionNumber ?? "version inconnue") · @Format.Bytes(addon.Size)
+                                    @if (addon.Source == null) { <span> · ajouté à la main (pas de mises à jour automatiques)</span> }
+                                    @if (addon.PageUrl != null) { <span> · </span><a class="link" href="@addon.PageUrl" target="_blank" rel="noopener noreferrer">page ↗</a> }
+                                </span>
+                                <span class="dim small mono">@addon.FileName</span>
+                            </div>
+                            @if (addon.UpdateAvailable)
+                            {
+                                <button class="btn green small" disabled="@working" @onclick="() => UpdateOne(addon)">⬆ @addon.UpdateVersionNumber</button>
+                            }
+                            <label class="switch" title="@(addon.Enabled ? "Activé" : "Désactivé")">
+                                <input type="checkbox" checked="@addon.Enabled" disabled="@working" @onchange="e => Toggle(addon, (bool)e.Value)" />
+                                <span class="small">@(addon.Enabled ? "Activé" : "Désactivé")</span>
+                            </label>
+                            <button class="btn ghost small" title="Supprimer" disabled="@working" @onclick="() => Delete(addon)">🗑</button>
+                        </div>
+                    }
+                </div>
+            }
+        }
+        else
+        {
+            @if (ctx.Sources.Count > 1)
+            {
+                <div class="source-picker">
+                    <span class="dim small">Catalogue :</span>
+                    <div class="segmented">
+                        @foreach (var src in ctx.Sources)
+                        {
+                            var sid = src;
+                            <button class="@(source == sid ? "active" : "")" title="@SourceHelp(sid)" @onclick="() => ChangeSource(sid)">
+                                @AddonSources.Label(sid)@(sid == AddonSources.CurseForge && !ctx.CurseForgeReady ? " 🔑" : "")
+                            </button>
+                        }
+                    </div>
+                </div>
+                <span class="dim small">@SourceHelp(source)</span>
+            }
+            @if (source == AddonSources.CurseForge && !ctx.CurseForgeReady)
+            {
+                <div class="notice">
+                    <b>CurseForge demande une clé API (gratuite).</b><br />
+                    Crée-la sur <a class="link" href="https://console.curseforge.com/" target="_blank" rel="noopener noreferrer">console.curseforge.com ↗</a>
+                    (« API keys »), puis colle-la dans <b>Paramètres → Mods et plugins</b>.
+                    @if (Host.IsRemote) { <span> C'est le propriétaire du serveur qui doit l'ajouter sur son PC.</span> }
+                </div>
+            }
+            else
+            {
+            <form class="search-bar" @onsubmit="Search" @onsubmit:preventDefault>
+                <input class="input" placeholder="Rechercher (ex : @(ctx.ProjectType == "plugin" ? "LuckPerms, EssentialsX, WorldEdit" : "Lithium, Fabric API, Chunky"))…" @bind="query" @bind:event="oninput" />
+                <button class="btn primary" type="submit" disabled="@searching">Rechercher</button>
+            </form>
+            @if (searchError != null) { <div class="notice error">@searchError</div> }
+            @if (results == null) { <div class="dim">@(searching ? "Recherche…" : "")</div> }
+            else
+            {
+                <span class="dim small">@(string.IsNullOrWhiteSpace(lastQuery) ? "Les plus populaires" : results.Total + " résultat(s) pour « " + lastQuery + " »")</span>
+                @if (results.Results.Count == 0)
+                {
+                    <div class="card dim">Aucun résultat compatible avec @ctx.LoaderName @ctx.GameVersion.</div>
+                }
+                <div class="list">
+                    @foreach (var r in results.Results)
+                    {
+                        var item = r;
+                        bool working = busy.Contains(item.ProjectId);
+                        <div class="row addon">
+                            <AddonIcon Url="@item.IconUrl" Title="@item.Title" />
+                            <div class="main-col">
+                                <b>@item.Title <span class="dim small">par @item.Author</span></b>
+                                <span class="small">@item.Description</span>
+                                <span class="dim small">
+                                    ⬇ @ModManager.FormatDownloads(item.Downloads) téléchargements
+                                    @if (item.Compatibility != null) { <span> · @item.Compatibility</span> }
+                                    @if (item.PageUrl != null) { <span> · </span><a class="link" href="@item.PageUrl" target="_blank" rel="noopener noreferrer">page ↗</a> }
+                                </span>
+                            </div>
+                            @if (item.Installed)
+                            {
+                                <span class="badge st-Running">✓ Installé</span>
+                            }
+                            else if (item.External)
+                            {
+                                <a class="btn ghost small" href="@item.PageUrl" target="_blank" rel="noopener noreferrer" title="Ce fichier se télécharge sur le site de l'auteur : à installer à la main (glisse-le dans l'onglet Fichiers).">Site de l'auteur ↗</a>
+                            }
+                            else
+                            {
+                                <button class="btn green small" disabled="@working" @onclick="() => Install(item)">@(working ? "Installation…" : "Installer")</button>
+                            }
+                        </div>
+                    }
+                </div>
+                @if (results.Results.Count < results.Total)
+                {
+                    <div class="btn-row"><button class="btn ghost" disabled="@searching" @onclick="More">Plus de résultats</button></div>
+                }
+            }
+            }
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public IServerHost Host { get; set; }
+    [Parameter] public string ServerName { get; set; }
+    [Parameter] public ServerVm Summary { get; set; }
+
+    private AddonsVm data;
+    private string loadError;
+    private string view = "installed";
+    private string query = "", lastQuery;
+    private AddonSearchPageVm results;
+    private string searchError;
+    private bool searching, busyAll;
+    private string busyText;
+    private readonly HashSet<string> busy = new HashSet<string>();
+    private string loadedFor;
+    private string source = AddonSources.Modrinth;
+
+    private string SourceHelp(string s)
+    {
+        switch (s)
+        {
+            case AddonSources.Hangar: return "Hangar : le catalogue officiel de PaperMC, filtré pour ta version.";
+            case AddonSources.Spigot: return "SpigotMC : le plus grand catalogue de plugins. Il ne filtre pas par version : regarde « testé jusqu'à ». Les plugins payants n'apparaissent pas.";
+            case AddonSources.CurseForge: return "CurseForge : très grand catalogue de mods et plugins (clé API gratuite requise).";
+            default: return "Modrinth : rapide, vérifié, filtré pour ta version.";
+        }
+    }
+
+    private async Task ChangeSource(string s)
+    {
+        if (source == s) return;
+        source = s;
+        results = null;
+        searchError = null;
+        if (s != AddonSources.CurseForge || data.Context.CurseForgeReady) await Search();
+    }
+
+    private int UpdateCount => data == null ? 0 : data.Installed.Count(a => a.UpdateAvailable);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        string key = Host.Id + "/" + ServerName;
+        if (key == loadedFor) return;
+        loadedFor = key;
+        data = null;
+        results = null;
+        view = "installed";
+        source = AddonSources.Modrinth;
+        await Load(false);
+    }
+
+    private async Task Load(bool checkUpdates)
+    {
+        try
+        {
+            data = await Host.AddonsAsync(ServerName, checkUpdates);
+            loadError = null;
+        }
+        catch (Exception ex) { loadError = "Impossible de lire les mods / plugins : " + ex.Message; }
+    }
+
+    private async Task CheckUpdates()
+    {
+        busyAll = true; busyText = "Recherche des mises à jour…";
+        try { await Load(true); }
+        finally { busyAll = false; }
+    }
+
+    private async Task UpdateAll()
+    {
+        busyAll = true; busyText = "Mise à jour en cours…";
+        try
+        {
+            Toasts.Success(await Host.UpdateAddonsAsync(ServerName, null));
+            await Load(true);
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+        finally { busyAll = false; }
+    }
+
+    private async Task UpdateOne(AddonVm a)
+    {
+        busy.Add(a.FileName);
+        try
+        {
+            Toasts.Success(await Host.UpdateAddonsAsync(ServerName, a.FileName));
+            await Load(true);
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+        finally { busy.Remove(a.FileName); }
+    }
+
+    private async Task Toggle(AddonVm a, bool enabled)
+    {
+        busy.Add(a.FileName);
+        try
+        {
+            await Host.SetAddonEnabledAsync(ServerName, a.FileName, enabled);
+            Toasts.Show(a.Title + (enabled ? " activé." : " désactivé."));
+            await Load(data.UpdatesChecked);
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+        finally { busy.Remove(a.FileName); }
+    }
+
+    private async Task Delete(AddonVm a)
+    {
+        if (!await Dialogs.Confirm("Supprimer", "Supprimer « " + a.Title + " » de ce serveur ?\nSes réglages (dans le dossier config) sont conservés.", "Supprimer", true)) return;
+        busy.Add(a.FileName);
+        try
+        {
+            await Host.DeleteAddonAsync(ServerName, a.FileName);
+            Toasts.Success(a.Title + " supprimé.");
+            await Load(data.UpdatesChecked);
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+        finally { busy.Remove(a.FileName); }
+    }
+
+    private async Task OpenSearch()
+    {
+        view = "search";
+        if (results == null) await Search();
+    }
+
+    private async Task Search()
+    {
+        searching = true; searchError = null;
+        try
+        {
+            lastQuery = query;
+            results = await Host.SearchAddonsAsync(ServerName, query, 0, source);
+        }
+        catch (Exception ex) { searchError = ex is InvalidOperationException ? ex.Message : "Recherche impossible (Internet ?) : " + ex.Message; }
+        finally { searching = false; }
+    }
+
+    private async Task More()
+    {
+        searching = true;
+        try
+        {
+            var next = await Host.SearchAddonsAsync(ServerName, lastQuery, results.Results.Count, source);
+            results.Results.AddRange(next.Results.Where(n => !results.Results.Any(r => r.ProjectId == n.ProjectId)));
+            results.Total = next.Total;
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+        finally { searching = false; }
+    }
+
+    private async Task Install(AddonSearchVm item)
+    {
+        busy.Add(item.ProjectId);
+        try
+        {
+            Toasts.Success(await Host.InstallAddonAsync(ServerName, item.ProjectId, source));
+            item.Installed = true;
+            await Load(false);
+            // Les dépendances installées apparaissent aussi comme « Installé »
+            var ids = new HashSet<string>(data.Installed.Where(a => a.ProjectId != null && (a.Source ?? AddonSources.Modrinth) == source).Select(a => a.ProjectId));
+            foreach (var r in results.Results) if (ids.Contains(r.ProjectId)) r.Installed = true;
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+        finally { busy.Remove(item.ProjectId); }
+    }
+}

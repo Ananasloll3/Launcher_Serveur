@@ -1,0 +1,86 @@
+@inject ToastService Toasts
+
+<div class="card stack">
+    <div class="card-title-row">
+        <h3>🎛 Limites de ressources</h3>
+        @if (Limits.Active) { <span class="badge st-Running">Limites actives</span> }
+    </div>
+    <span class="dim small">Empêche ce serveur de prendre toute la machine, par exemple quand plusieurs serveurs tournent en même temps.</span>
+
+    @if (!string.IsNullOrEmpty(Limits.Unavailable))
+    {
+        <div class="notice warn">@UnavailableText</div>
+    }
+    else
+    {
+        <div class="inline">
+            <label class="check"><input type="checkbox" @bind="cpuOn" disabled="@(!CanEdit)" /> Limiter le processeur à</label>
+            <input class="input narrow" type="number" min="5" max="100" step="5" @bind="cpu" disabled="@(!CanEdit || !cpuOn)" />
+            <span>% de la machine</span>
+            @if (cpuOn) { <span class="dim small">@CoresText</span> }
+        </div>
+        <div class="inline">
+            <label class="check"><input type="checkbox" @bind="memOn" disabled="@(!CanEdit)" /> Limiter la mémoire à</label>
+            <input class="input narrow" type="number" min="256" step="256" @bind="mem" disabled="@(!CanEdit || !memOn)" />
+            <span>Mo</span>
+            @if (Limits.MachineMemoryMb > 0) { <span class="dim small">@MachineText</span> }
+        </div>
+        @if (memOn && Limits.JavaRamMb > 0 && Limits.JavaRamMb > mem * 0.8)
+        {
+            <div class="notice warn">@JavaWarning</div>
+        }
+        <span class="dim small">Si le serveur dépasse la limite de mémoire, il est coupé comme lors d'un crash. Pour un serveur Java, garde au moins 25 % de plus que sa RAM maximale.</span>
+        @if (!string.IsNullOrEmpty(Limits.LastError)) { <div class="notice error">@LastErrorText</div> }
+        <div class="btn-row">
+            <span class="dim small grow">Appliqué au prochain démarrage du serveur.</span>
+            <button class="btn primary" disabled="@(!CanEdit)" @onclick="Save">Enregistrer</button>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public IServerHost Host { get; set; }
+    [Parameter] public string ServerName { get; set; }
+    [Parameter] public LimitsVm Limits { get; set; }
+    [Parameter] public bool CanEdit { get; set; }
+    [Parameter] public EventCallback<DetailsVm> DetailsChanged { get; set; }
+
+    private bool cpuOn, memOn;
+    private int cpu = 50, mem = 4096;
+    private LimitsVm last;
+
+    private string UnavailableText => "Pas disponible sur cette machine : " + Limits.Unavailable + ".";
+    private string CoresText
+    {
+        get
+        {
+            int n = Math.Max(1, (int)Math.Round(Limits.Cores * cpu / 100.0));
+            return n == 1 ? "soit environ 1 cœur sur " + Limits.Cores : "soit environ " + n + " cœurs sur " + Limits.Cores;
+        }
+    }
+    private string MachineText => "la machine en a " + Limits.MachineMemoryMb + " Mo";
+    private string JavaWarning => "La RAM maximale de Java (" + Limits.JavaRamMb + " Mo) est trop proche de la limite : mets au moins " + (int)Math.Ceiling(Limits.JavaRamMb * 1.25) + " Mo, ou baisse la RAM dans les paramètres.";
+    private string LastErrorText => "Au dernier démarrage, les limites n'ont pas pu être appliquées : " + Limits.LastError + ".";
+
+    protected override void OnParametersSet()
+    {
+        if (Limits == null || Limits == last) return;
+        last = Limits;
+        cpuOn = Limits.CpuPercent > 0;
+        memOn = Limits.MemoryMb > 0;
+        cpu = cpuOn ? Limits.CpuPercent : 50;
+        mem = memOn ? Limits.MemoryMb : Math.Max(1024, (int)Math.Ceiling(Math.Max(1024, Limits.JavaRamMb) * 1.25 / 256) * 256);
+    }
+
+    private async Task Save()
+    {
+        try
+        {
+            int c = cpuOn ? Math.Max(5, Math.Min(100, cpu)) : 0;
+            int m = memOn ? Math.Max(256, mem) : 0;
+            await DetailsChanged.InvokeAsync(await Host.SetLimitsAsync(ServerName, c, m));
+            Toasts.Success(c == 0 && m == 0 ? "Limites retirées." : "Limites enregistrées : elles s'appliquent au prochain démarrage.");
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+}

@@ -1,0 +1,15 @@
+@* Icône d'un mod / plugin, ou sa première lettre s'il n'en a pas *@
+@if (!string.IsNullOrEmpty(Url) && !failed)
+{
+    <img class="addon-icon" src="@Url" alt="" loading="lazy" @onerror="() => failed = true" />
+}
+else
+{
+    <span class="addon-icon letter">@(string.IsNullOrEmpty(Title) ? "?" : Title.Substring(0, 1).ToUpperInvariant())</span>
+}
+
+@code {
+    [Parameter] public string Url { get; set; }
+    [Parameter] public string Title { get; set; }
+    private bool failed;
+}

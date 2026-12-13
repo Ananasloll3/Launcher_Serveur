@@ -1,0 +1,33 @@
+@* Icône d'un serveur avec sa pastille d'état ; sans image : première lettre sur une couleur propre au serveur *@
+<span class="avatar @(Large ? "large" : "") st-@State" title="@Title">
+    @if (!string.IsNullOrEmpty(Icon))
+    {
+        <img src="@Icon" alt="" />
+    }
+    else
+    {
+        <span class="letter" style="background:@Color">@Letter</span>
+    }
+    @if (ShowState) { <span class="dot"></span> }
+</span>
+
+@code {
+    [Parameter] public string Icon { get; set; }
+    [Parameter] public string Name { get; set; }
+    [Parameter] public string State { get; set; }
+    [Parameter] public string Title { get; set; }
+    [Parameter] public bool Large { get; set; }
+    [Parameter] public bool ShowState { get; set; } = true;
+
+    private string Letter => string.IsNullOrEmpty(Name) ? "?" : Name.Substring(0, 1).ToUpperInvariant();
+
+    private string Color
+    {
+        get
+        {
+            int h = 0;
+            foreach (char c in Name ?? "") h = (h * 31 + c) & 0x7fffffff;
+            return "hsl(" + (h % 360) + ", 55%, 42%)";
+        }
+    }
+}

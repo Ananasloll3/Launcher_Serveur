@@ -1,0 +1,306 @@
+@inject ToastService Toasts
+@inject DialogService Dialogs
+@inject NativeService Native
+@inject AppState State
+
+@if (Details == null)
+{
+    <div class="dim">Chargement…</div>
+}
+else
+{
+    <div class="subnav-layout">
+        <nav class="settings-nav subnav">
+            @foreach (var t in Sections)
+            {
+                var id = t.Id;
+                <button class="settings-tab @(Current == id ? "active" : "")" @onclick="() => Select(id)">
+                    <span class="ico">@t.Icon</span>
+                    <span class="txt"><span class="name">@t.Name</span><span class="sub">@t.Sub</span></span>
+                </button>
+            }
+        </nav>
+
+        <div class="subnav-body">
+            @if (!Can(RemoteRole.Admin))
+            {
+                <div class="notice warn">Lecture seule : il faut le rôle Admin pour modifier les paramètres.</div>
+            }
+
+            @switch (Current)
+            {
+                case "version":
+                    <VersionCard Host="Host" ServerName="@ServerName" Running="@Details.Summary.Active" />
+                    break;
+
+                case "network":
+                    <div class="card prows">
+                        @foreach (var p in NetworkParams) { @Row(p) }
+                    </div>
+                    <span class="dim small">Enregistré tout seul, appliqué au prochain démarrage.</span>
+                    break;
+
+                case "advanced":
+                    <div class="card prows">
+                        @foreach (var p in AdvancedParams) { @Row(p) }
+                        <div class="prow">
+                            <div class="plabel">
+                                <b>Arguments en plus</b>
+                                <span class="desc">Ajoutés à la fin de la ligne de commande.</span>
+                            </div>
+                            <div class="pctl inline">
+                                <input class="input mono grow" @bind="extra" disabled="@(!Can(RemoteRole.Admin))" />
+                                <button class="btn small" disabled="@(!Can(RemoteRole.Admin) || extra == (Details.ExtraArgs ?? ""))" @onclick="SaveExtra">Appliquer</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <details class="card fold">
+                        <summary>@(UsesJava ? "Ligne de commande et Java détecté" : "Ligne de commande")</summary>
+                        @if (!string.IsNullOrWhiteSpace(Details.LaunchInfo)) { <div class="pre small">@Details.LaunchInfo</div> }
+                        @if (!string.IsNullOrEmpty(Details.CommandLine)) { <div class="cmdline">@Details.CommandLine</div> }
+                    </details>
+
+                    <div class="btn-row">
+                        <span class="dim small grow">Enregistré tout seul, appliqué au prochain démarrage.</span>
+                        <button class="btn ghost small" disabled="@(!Can(RemoteRole.Admin))" @onclick="Reset">Remettre les valeurs par défaut</button>
+                    </div>
+                    break;
+
+                case "limits":
+                    <LimitsCard Host="Host" ServerName="@ServerName" Limits="Details.Limits" CanEdit="@Can(RemoteRole.Admin)" DetailsChanged="DetailsChanged" />
+                    break;
+
+                default:
+                    <div class="card prows">
+                        <div class="prow">
+                            <div class="plabel">
+                                <b>Jeu</b>
+                                @if (Details.Summary.Active) { <span class="desc">Arrête le serveur pour changer de jeu.</span> }
+                            </div>
+                            <div class="pctl">
+                                <select class="input" value="@(Details.ProfileId ?? "")" disabled="@(!Can(RemoteRole.Admin) || Details.Summary.Active)" @onchange="ChangeProfile">
+                                    <option value="">Automatique (@Details.DetectedProfileName)</option>
+                                    @foreach (var p in Details.Profiles) { <option value="@p.Value">@p.Label</option> }
+                                </select>
+                            </div>
+                        </div>
+
+                        @if (RamMax != null)
+                        {
+                            <div class="prow">
+                                <div class="plabel">
+                                    <b>Mémoire (RAM)</b>
+                                    <span class="desc">@RamHelp</span>
+                                </div>
+                                <div class="pctl">
+                                    <div class="chips">
+                                        @foreach (int gb in RamChoices)
+                                        {
+                                            int g = gb;
+                                            <button class="chip @(RamMaxMb == g * 1024 ? "active" : "")" disabled="@(!Can(RemoteRole.Admin))" @onclick="() => SetRam(g * 1024)">@g Go</button>
+                                        }
+                                        <button class="chip ghost" @onclick="() => ramCustom = !ramCustom">@(ramCustom ? "Masquer" : "Autre…")</button>
+                                    </div>
+                                    @if (ramCustom || !RamChoices.Any(g => g * 1024 == RamMaxMb))
+                                    {
+                                        <div class="inline">
+                                            @if (RamMin != null)
+                                            {
+                                                <span>Entre</span>
+                                                <input class="input narrow" type="number" value="@RamMin.Value" disabled="@(!Can(RemoteRole.Admin))" @onchange="e => Set(RamMin, e.Value as string)" />
+                                                <span>et</span>
+                                            }
+                                            else { <span>Maximum</span> }
+                                            <input class="input narrow" type="number" value="@RamMax.Value" disabled="@(!Can(RemoteRole.Admin))" @onchange="e => Set(RamMax, e.Value as string)" />
+                                            <span class="dim">Mo</span>
+                                        </div>
+                                    }
+                                </div>
+                            </div>
+                        }
+
+                        @foreach (var p in GeneralParams) { @Row(p) }
+                    </div>
+
+                    @if (!string.IsNullOrWhiteSpace(Details.LaunchInfo) && Details.LaunchInfo.Contains("⚠"))
+                    {
+                        <div class="notice warn">@Details.LaunchInfo</div>
+                    }
+                    @if (Details.Params.Count == 0)
+                    {
+                        <span class="dim small">Ce jeu n'a pas de paramètres de lancement : il se règle dans l'onglet Configuration.</span>
+                    }
+                    else
+                    {
+                        <span class="dim small">Enregistré tout seul, appliqué au prochain démarrage.</span>
+                    }
+                    break;
+            }
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public IServerHost Host { get; set; }
+    [Parameter] public string ServerName { get; set; }
+    [Parameter] public DetailsVm Details { get; set; }
+    [Parameter] public EventCallback<DetailsVm> DetailsChanged { get; set; }
+
+    private const string BrowseValue = "::parcourir::";
+    private string extra;
+    private DetailsVm lastDetails;
+    private bool ramCustom;
+
+    [CascadingParameter(Name = "ServerRole")] public RemoteRole? ServerRole { get; set; }
+    private bool Can(RemoteRole r) => (ServerRole ?? Host.Role) >= r;
+
+    // Rangement des paramètres de lancement par thème
+    private static readonly HashSet<string> RamKeys = new HashSet<string> { "RamMin", "RamMax" };
+    private static readonly HashSet<string> GeneralKeys = new HashSet<string>
+    {
+        "Name", "ServerName", "MaxPlayers", "Players", "Password", "Map", "Level", "World", "WorldName", "WorldSize",
+        "Seed", "Gamemode", "PublicLobby", "Crossplay", "Save", "NoGui",
+    };
+    private static readonly HashSet<string> NetworkKeys = new HashSet<string>
+    {
+        "Port", "QueryPort", "RconPort", "TelnetPort", "RconPassword", "AdminPassword", "TelnetPassword",
+    };
+
+    private bool UsesJava => Details.Params.Any(p => p.Type == "java");
+    private ParamVm RamMax => Details.Params.FirstOrDefault(p => p.Key == "RamMax");
+    private ParamVm RamMin => Details.Params.FirstOrDefault(p => p.Key == "RamMin");
+    private int RamMaxMb => int.TryParse(RamMax?.Value, out int v) ? v : 0;
+    private IEnumerable<ParamVm> GeneralParams => Details.Params.Where(p => GeneralKeys.Contains(p.Key) || (RamMax == null && RamKeys.Contains(p.Key)));
+    private IEnumerable<ParamVm> NetworkParams => Details.Params.Where(p => NetworkKeys.Contains(p.Key));
+    private IEnumerable<ParamVm> AdvancedParams => Details.Params.Where(p => !GeneralKeys.Contains(p.Key) && !NetworkKeys.Contains(p.Key) && !RamKeys.Contains(p.Key));
+
+    private List<int> RamChoices
+    {
+        get
+        {
+            long machine = Details.Limits?.MachineMemoryMb ?? 0;
+            var all = new List<int> { 1, 2, 4, 6, 8, 12, 16 };
+            // Seulement ce que la machine peut donner (en gardant de quoi faire tourner le reste)
+            var fit = machine > 0 ? all.Where(g => g * 1024 <= machine * 0.8).ToList() : all.Take(5).ToList();
+            if (fit.Count > 5) fit = fit.Skip(fit.Count - 5).ToList();
+            return fit.Count > 0 ? fit : new List<int> { 1 };
+        }
+    }
+
+    private string RamHelp
+    {
+        get
+        {
+            long machine = Details.Limits?.MachineMemoryMb ?? 0;
+            return machine > 0
+                ? "La machine a " + (machine / 1024.0).ToString("0.#") + " Go. Pour une partie entre amis, 4 Go suffisent en général."
+                : "Pour une partie entre amis, 4 Go suffisent en général.";
+        }
+    }
+
+    private record Section(string Id, string Icon, string Name, string Sub);
+
+    private List<Section> Sections
+    {
+        get
+        {
+            var list = new List<Section> { new Section("general", "🎮", "Général", RamMax != null ? "Jeu et mémoire" : "Jeu et partie") };
+            if (Details.AddonLabel != null && Can(RemoteRole.Admin)) list.Add(new Section("version", "⬆", "Version", "Mettre à jour"));
+            if (NetworkParams.Any()) list.Add(new Section("network", "🌐", "Réseau", "Ports et mots de passe"));
+            list.Add(new Section("advanced", "🛠", "Avancé", UsesJava ? "Java, arguments…" : "Fichiers, arguments…"));
+            if (Details.Limits != null) list.Add(new Section("limits", "🎛", "Limites", "Processeur et mémoire"));
+            return list;
+        }
+    }
+
+    private string Current
+    {
+        get
+        {
+            string id = State.TabOf("server-params", "general");
+            return Sections.Any(s => s.Id == id) ? id : "general";
+        }
+    }
+
+    private void Select(string id) { State.SetTab("server-params", id); }
+
+    protected override void OnParametersSet()
+    {
+        if (Details != lastDetails) { extra = Details != null ? Details.ExtraArgs ?? "" : ""; lastDetails = Details; }
+    }
+
+    private RenderFragment Row(ParamVm p) => __builder =>
+    {
+        var param = p;
+        <div class="prow">
+            <div class="plabel">
+                <b>@p.Label</b>
+                @if (!string.IsNullOrEmpty(p.Description)) { <span class="desc">@p.Description</span> }
+            </div>
+            <div class="pctl">
+                @if (p.Type == "bool")
+                {
+                    <label class="switch small">
+                        <input type="checkbox" checked="@ServerInstance.IsTrue(p.Value)" disabled="@(!Can(RemoteRole.Admin))" @onchange="e => SetBool(param, e)" />
+                        <span>@(ServerInstance.IsTrue(p.Value) ? "Activé" : "Désactivé")</span>
+                    </label>
+                }
+                else if (p.Choices.Count > 0)
+                {
+                    <select class="input" value="@(p.Value ?? "")" disabled="@(!Can(RemoteRole.Admin))" @onchange="e => SetChoice(param, e.Value as string)">
+                        @foreach (var c in p.Choices) { <option value="@c.Value">@c.Label</option> }
+                        @if (p.Type == "java" && !Host.IsRemote && Native.IsDesktop) { <option value="@BrowseValue">Parcourir… (choisir java.exe)</option> }
+                    </select>
+                }
+                else
+                {
+                    <input class="input" type="@(p.Type == "number" ? "number" : IsSecret(p) ? "password" : "text")" value="@p.Value" disabled="@(!Can(RemoteRole.Admin))"
+                           @onchange="e => Set(param, e.Value as string)" />
+                }
+                @if (!string.IsNullOrEmpty(p.Hint) && !(p.Type == "java" && string.IsNullOrEmpty(p.Value))) { <span class="hint">@p.Hint</span> }
+            </div>
+        </div>
+    };
+
+    private static bool IsSecret(ParamVm p) => p.Key.EndsWith("Password", StringComparison.OrdinalIgnoreCase);
+
+    private async Task Apply(Func<Task<DetailsVm>> action)
+    {
+        try { await DetailsChanged.InvokeAsync(await action()); }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    private Task SetBool(ParamVm p, ChangeEventArgs e) => Set(p, (bool)e.Value ? "true" : "false");
+
+    private Task Set(ParamVm p, string value) => Apply(() => Host.SetParamAsync(ServerName, p.Key, value ?? ""));
+
+    private async Task SetRam(int maxMb)
+    {
+        await Set(RamMax, maxMb.ToString());
+        // La RAM de départ ne peut pas dépasser le maximum
+        if (RamMin != null && int.TryParse(RamMin.Value, out int min) && min > maxMb) await Set(RamMin, maxMb.ToString());
+        ramCustom = false;
+    }
+
+    private async Task SetChoice(ParamVm p, string value)
+    {
+        if (value == BrowseValue && !Host.IsRemote)
+        {
+            string path = Native.PickFile("Choisis java.exe", "java.exe|java.exe;javaw.exe|Exécutables|*.exe");
+            if (path == null) { await DetailsChanged.InvokeAsync(Details); return; }
+            value = path;
+        }
+        await Set(p, value);
+    }
+
+    private Task ChangeProfile(ChangeEventArgs e) => Apply(() => Host.SetProfileAsync(ServerName, e.Value as string));
+
+    private Task SaveExtra() => Apply(() => Host.SetExtraAsync(ServerName, extra));
+
+    private async Task Reset()
+    {
+        if (!await Dialogs.Confirm("Valeurs par défaut", "Remettre tous les paramètres de lancement par défaut ?", "Réinitialiser", true)) return;
+        await Apply(() => Host.ResetParamsAsync(ServerName));
+    }
+}

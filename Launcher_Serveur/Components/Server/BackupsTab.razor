@@ -1,0 +1,193 @@
+@inject ToastService Toasts
+@inject DialogService Dialogs
+@inject NativeService Native
+@inject LocalServerHost Local
+@inject OffsiteBackupService Offsite
+@inject AppState State
+
+<div class="stack">
+    <div class="btn-row">
+        <button class="btn primary" disabled="@(!Can(RemoteRole.Moderator) || Summary.BackupInProgress)" @onclick="BackupNow">💾 Sauvegarder maintenant</button>
+        <button class="btn orange" disabled="@(selected == null || !Can(RemoteRole.Admin))" @onclick="Restore">↩ Restaurer</button>
+        @if (Details != null && Details.MinecraftWorld && Can(RemoteRole.Admin))
+        {
+            <button class="btn" disabled="@(selected == null)" @onclick="() => zoneBackup = selected">🕰 Restaurer une zone…</button>
+        }
+        <button class="btn red" disabled="@(selected == null || !Can(RemoteRole.Admin))" @onclick="Delete">Supprimer</button>
+        @if (!Host.IsRemote && Native.IsDesktop) { <button class="btn ghost" @onclick="OpenFolder">📂 Ouvrir le dossier</button> }
+        <button class="btn ghost" @onclick="Load">Actualiser</button>
+    </div>
+
+    @if (Details != null && !string.IsNullOrEmpty(Details.BackupInfo)) { <div class="notice">@Details.BackupInfo</div> }
+
+    @if (backups == null) { <div class="dim">Chargement…</div> }
+    else if (backups.Count == 0) { <div class="card dim">Aucune sauvegarde pour l'instant.</div> }
+    else
+    {
+        <div class="list">
+            @foreach (var b in backups)
+            {
+                var name = b.Name;
+                <div class="row selectable @(selected == name ? "selected" : "")" @onclick="() => selected = name">
+                    <div class="main-col">
+                        <b>@b.Date</b>
+                        <span class="dim small mono">@b.Name</span>
+                    </div>
+                    <span class="badge">@Format.Bytes(b.Size)</span>
+                </div>
+            }
+        </div>
+        <div class="dim small">Restaurer remplace le monde actuel. Une sauvegarde de sécurité de l'état actuel est faite juste avant.</div>
+        @if (Details != null && Details.MinecraftWorld)
+        {
+            <div class="dim small">Pour ne remettre qu'un coin du monde (une base détruite, par exemple), choisis « Restaurer une zone ».</div>
+        }
+    }
+
+    @if (!Host.IsRemote && !State.IsWeb)
+    {
+        <div class="card stack">
+            <h3>☁ Copies externes</h3>
+            @if (Offsite.Destinations.Count == 0)
+            {
+                <span class="dim small">Aucune destination : ajoute-en une dans <a class="link" @onclick='() => State.ShowSettings("folders")'>Paramètres → Dossiers et sauvegardes</a>
+                    pour garder une copie ailleurs que sur ce PC (Google Drive, OneDrive, dossier partagé, NAS, Nextcloud…).</span>
+            }
+            @foreach (var d in Offsite.Destinations)
+            {
+                var dest = d;
+                <div class="row">
+                    <span class="file-icon">@(dest.Type == "webdav" ? "🌐" : "📁")</span>
+                    <div class="main-col">
+                        <b>@dest.Name @(dest.Enabled ? "" : "(désactivée)")</b>
+                        <span class="dim small">
+                            @if (dest.LastError != null) { <span style="color:var(--red)">⚠ @dest.LastError</span> }
+                            else if (dest.LastSuccess != null) { <span>✓ Dernière copie le @dest.LastSuccess.Value.ToString("dd/MM à HH:mm")</span> }
+                            else { <span>Pas encore de copie</span> }
+                        </span>
+                    </div>
+                    <button class="btn ghost small" disabled="@(loadingDest == dest.Id)" @onclick="() => ShowRemote(dest)">Voir les copies</button>
+                </div>
+                @if (remoteDest == dest.Id && remote != null)
+                {
+                    @if (remote.Count == 0) { <div class="dim small" style="padding-left:40px">Aucune copie de ce serveur sur « @dest.Name ».</div> }
+                    @foreach (var r in remote.OrderByDescending(x => x.Name))
+                    {
+                        var rb = r;
+                        bool here = backups != null && backups.Any(b => b.Name == rb.Name);
+                        <div class="row" style="margin-left:40px">
+                            <div class="main-col"><span class="mono small">@rb.Name</span><span class="dim small">@Format.Bytes(rb.Size)</span></div>
+                            @if (here) { <span class="badge st-Running">✓ aussi sur ce PC</span> }
+                            else { <button class="btn primary small" disabled="@(retrieving == rb.Name)" @onclick="() => Retrieve(dest, rb.Name)">@(retrieving == rb.Name ? "Récupération…" : "⤓ Récupérer")</button> }
+                        </div>
+                    }
+                }
+            }
+            @if (!string.IsNullOrEmpty(Offsite.Current)) { <span class="dim small">⏳ Envoi en cours : @Offsite.Current</span> }
+        </div>
+    }
+</div>
+
+@if (zoneBackup != null)
+{
+    var zb = backups?.FirstOrDefault(b => b.Name == zoneBackup);
+    <Modal Title="@ZoneTitle(zb)" Wide="true" OnClose="() => zoneBackup = null">
+        <ChildContent>
+            <span class="dim small">Remets seulement ce coin du monde comme il était dans cette sauvegarde. Le reste du monde ne bouge pas.</span>
+            <ZoneCard Host="Host" ServerName="@ServerName" Backup="@zoneBackup" Running="@Summary.Alive" InModal="true" />
+        </ChildContent>
+    </Modal>
+}
+
+@code {
+    [Parameter] public IServerHost Host { get; set; }
+    [Parameter] public string ServerName { get; set; }
+    [Parameter] public DetailsVm Details { get; set; }
+    [Parameter] public ServerVm Summary { get; set; }
+
+    private List<BackupVm> backups;
+    private string zoneBackup;
+    private static string ZoneTitle(BackupVm b) => b == null ? "Restaurer une zone" : "Restaurer une zone depuis la sauvegarde du " + b.Date;
+    private string selected;
+    private string loadedFor;
+    private bool wasBackingUp;
+
+    [CascadingParameter(Name = "ServerRole")] public RemoteRole? ServerRole { get; set; }
+    private bool Can(RemoteRole r) => (ServerRole ?? Host.Role) >= r;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // Recharge quand on change de serveur, ou quand une sauvegarde vient de se terminer
+        bool finished = wasBackingUp && !Summary.BackupInProgress;
+        wasBackingUp = Summary.BackupInProgress;
+        if (loadedFor != ServerName || finished)
+        {
+            loadedFor = ServerName;
+            await Load();
+        }
+    }
+
+    private async Task Load()
+    {
+        try { backups = await Host.BackupsAsync(ServerName); }
+        catch (Exception ex) { Toasts.Error(ex); backups = new List<BackupVm>(); }
+    }
+
+    private async Task BackupNow()
+    {
+        try { await Host.BackupAsync(ServerName); Toasts.Show("Sauvegarde en cours…"); }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    private async Task Restore()
+    {
+        var b = backups.FirstOrDefault(x => x.Name == selected);
+        if (b == null) return;
+        if (Summary.Active) { Toasts.Show("Arrête le serveur avant de restaurer une sauvegarde.", "warning"); return; }
+        if (!await Dialogs.Confirm("Restaurer", "Restaurer la sauvegarde du " + b.Date + " ?\n\nLe monde actuel sera remplacé (une sauvegarde de sécurité est faite avant).", "Restaurer", true)) return;
+        try { await Host.RestoreAsync(ServerName, b.Name); Toasts.Show("Restauration en cours… (suis la progression dans la console)"); }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    private async Task Delete()
+    {
+        var b = backups.FirstOrDefault(x => x.Name == selected);
+        if (b == null) return;
+        if (!await Dialogs.Confirm("Supprimer", "Supprimer définitivement la sauvegarde du " + b.Date + " ?", "Supprimer", true)) return;
+        try { await Host.DeleteBackupAsync(ServerName, b.Name); selected = null; await Load(); }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    private string loadingDest, remoteDest, retrieving;
+    private List<RemoteBackupVm> remote;
+
+    private async Task ShowRemote(BackupDestination d)
+    {
+        if (remoteDest == d.Id) { remoteDest = null; return; }
+        loadingDest = d.Id;
+        try { remote = await Offsite.ListAsync(d, ServerName); remoteDest = d.Id; }
+        catch (Exception ex) { Toasts.Error("« " + d.Name + " » : " + ex.Message); }
+        finally { loadingDest = null; }
+    }
+
+    private async Task Retrieve(BackupDestination d, string name)
+    {
+        var s = Local.GetInstance(ServerName);
+        if (s == null) return;
+        retrieving = name;
+        try
+        {
+            await Offsite.RetrieveAsync(d, s, name);
+            Toasts.Success("Sauvegarde récupérée : sélectionne-la puis « Restaurer ».");
+            await Load();
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+        finally { retrieving = null; }
+    }
+
+    private void OpenFolder()
+    {
+        var s = Local.GetInstance(ServerName);
+        if (s != null) Native.OpenFolder(s.BackupFolder);
+    }
+}

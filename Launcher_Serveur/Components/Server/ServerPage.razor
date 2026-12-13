@@ -1,0 +1,767 @@
+@implements IDisposable
+@inject DialogService Dialogs
+@inject ToastService Toasts
+@inject NativeService Native
+@inject AppState State
+@inject TemplateManager Templates
+@inject ServerPack Packs
+@inject IJSRuntime JS
+@inject ShortcutService Shortcuts
+@inject IServiceProvider Services
+
+@if (summary == null)
+{
+    <div class="dim">@(error ?? "Chargement…")</div>
+}
+else
+{
+    <div class="server-page">
+        <div class="server-head">
+            <div class="info">
+                <div class="title-row">
+                    <span class="@(Can(RemoteRole.Admin) ? "clickable" : "")" title="@(Can(RemoteRole.Admin) ? "Changer l'icône" : "")" @onclick="AvatarClick">
+                        <ServerAvatar Icon="@summary.Icon" Name="@summary.Name" State="@summary.State" Large="true" ShowState="false" />
+                    </span>
+                    <div class="grow" style="min-width:0">
+                        <div class="name-row">
+                            <h1>@summary.Name</h1>
+                            <span class="badge st-@summary.State"><span class="dot st-@summary.State"></span>@summary.StateText</span>
+                            @if (Host.IsRemote) { <span class="badge role">🌐 @Host.Title · @Roles.Label(MyRole)</span> }
+                        </div>
+                        <div class="dim">@summary.Game@(details != null && !string.IsNullOrEmpty(details.Folder) ? "  ·  " + details.Folder : "")</div>
+                    </div>
+                </div>
+                <div class="stats">
+                    @if (summary.Alive)
+                    {
+                        <span>CPU <b>@summary.Cpu.ToString("0") %</b></span>
+                        <span>RAM <b>@Format.Bytes(summary.Ram)</b></span>
+                        <span>Lancé depuis <b>@Format.Duration(TimeSpan.FromSeconds(summary.UptimeSeconds))</b></span>
+                        @if (summary.TracksPlayers) { <span>Joueurs <b>@summary.PlayerCount</b></span> }
+                    }
+                    @if (summary.Port.HasValue) { <span>Port <b>@summary.Port</b></span> }
+                    @if (summary.TunnelAddress != null) { <span class="tunnel-chip selectable" title="Adresse Internet (tunnel playit.gg) : clique pour copier" @onclick="() => Copy(summary.TunnelAddress)">🌐 <b>@summary.TunnelAddress</b></span> }
+                    @if (summary.BackupInProgress) { <span>Sauvegarde en cours…</span> }
+                    else if (summary.LastBackup != null) { <span>Dernière sauvegarde <b>@summary.LastBackup</b></span> }
+                </div>
+                <div class="btn-row stretch">
+                    @if (Can(RemoteRole.Moderator))
+                    {
+                        <button class="btn green" disabled="@(summary.Active || busy)" @onclick="Start">▶ Démarrer</button>
+                        <button class="btn orange" disabled="@(!summary.Alive || summary.State == "Stopping")" @onclick="() => Run(h => h.StopAsync(ServerName))">■ Arrêter</button>
+                        <button class="btn primary" disabled="@(!summary.Alive || summary.State == "Stopping")" @onclick="() => Run(h => h.RestartAsync(ServerName))">⟳ Redémarrer</button>
+                    }
+                    @if (Can(RemoteRole.Admin))
+                    {
+                        <button class="btn red" disabled="@(!summary.Alive)" @onclick="Kill">✖ Kill</button>
+                    }
+                    @if (Can(RemoteRole.Moderator))
+                    {
+                        <button class="btn ghost" disabled="@summary.BackupInProgress" @onclick="Backup">💾 Sauvegarder</button>
+                    }
+                    @if (!Host.IsRemote)
+                    {
+                        @if (Native.IsDesktop) { <button class="btn ghost" @onclick="OpenFolder">📂 Dossier</button> }
+                        <button class="btn ghost" @onclick="ShowAddresses">🔗 Adresse</button>
+                        <div class="dropdown">
+                            <button class="btn ghost" @onclick="ToggleMore">Plus ▾</button>
+                            @if (moreOpen)
+                            {
+                                <div class="dropdown-backdrop" @onclick="() => moreOpen = false"></div>
+                                <div class="dropdown-menu">
+                                    <button @onclick='() => OpenCopy("duplicate")'>
+                                        <b>⧉ Dupliquer ce serveur</b>
+                                        <span>Une copie complète, sous un autre nom, avec des ports libres</span>
+                                    </button>
+                                    <button @onclick='() => OpenCopy("template")'>
+                                        <b>★ Enregistrer comme modèle</b>
+                                        <span>Pour créer d'autres serveurs pareils en un clic (Nouveau serveur → Depuis un modèle)</span>
+                                    </button>
+                                    <button @onclick="OpenExport">
+                                        <b>📦 Exporter le serveur</b>
+                                        <span>Un seul fichier .zip léger à garder ou à envoyer (s'importe dans « Nouveau serveur »)</span>
+                                    </button>
+                                    @if (modServer)
+                                    {
+                                        <button @onclick="() => { moreOpen = false; clientPackOpen = true; }">
+                                            <b>🎮 Modpack des joueurs</b>
+                                            <span>Seulement les mods utiles aux joueurs, pour Modrinth, CurseForge ou à installer à la main</span>
+                                        </button>
+                                    }
+                                    <button @onclick="OpenIconPicker">
+                                        <b>🖼 Changer l'icône</b>
+                                        <span>Une image pour reconnaître ce serveur (aussi affichée dans le jeu pour Minecraft)</span>
+                                    </button>
+                                    <div class="dropdown-sep"></div>
+                                    <button class="danger" @onclick="OpenDelete">
+                                        <b>🗑 Supprimer ce serveur</b>
+                                        <span>Le dossier part dans la Corbeille de Windows</span>
+                                    </button>
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+            </div>
+            <StatsChart Samples="stats" />
+        </div>
+
+        <ExtensionSlot Slot="Launcher_Serveur.Sdk.UiSlot.ServerTop" ServerName="@ServerName" Host="Host" />
+
+        <div class="tabs">
+            @foreach (var t in Tabs)
+            {
+                var name = t;
+                <button class="tab @(tab == name ? "active" : "")" @onclick="() => tab = name">@name</button>
+            }
+        </div>
+
+        <div class="tab-body">
+            <CascadingValue Name="ServerRole" Value="MyRole" IsFixed="false">
+            @switch (tab)
+            {
+                case "Joueurs":
+                    <PlayersTab Host="Host" ServerName="@ServerName" Summary="summary" Details="details" />
+                    break;
+                case "Paramètres":
+                    <ParamsTab Host="Host" ServerName="@ServerName" Details="details" DetailsChanged="OnDetailsChanged" />
+                    break;
+                case "Mods":
+                case "Plugins":
+                case "Workshop":
+                    if (details != null && details.WorkshopLabel != null)
+                    {
+                        <WorkshopTab Host="Host" ServerName="@ServerName" />
+                    }
+                    else
+                    {
+                        <AddonsTab Host="Host" ServerName="@ServerName" Summary="summary" />
+                    }
+                    break;
+                case "Fichiers":
+                    <FilesTab Host="Host" ServerName="@ServerName" Details="details" />
+                    break;
+                case "Configuration":
+                    <ConfigTab Host="Host" ServerName="@ServerName" Details="details" Alive="summary.Alive" />
+                    break;
+                case "Sauvegardes":
+                    <BackupsTab Host="Host" ServerName="@ServerName" Details="details" Summary="summary" />
+                    break;
+                case "Monde":
+                    <WorldTab Host="Host" ServerName="@ServerName" Summary="summary" />
+                    break;
+                case "Automatisation":
+                    <AutoTab Host="Host" ServerName="@ServerName" Details="details" Summary="summary" DetailsChanged="OnDetailsChanged" />
+                    break;
+                default:
+                    @if (tab != "Console" && ExtensionTabs.Contains(tab))
+                    {
+                        <ExtensionSlot Slot="Launcher_Serveur.Sdk.UiSlot.ServerTab" Title="@tab" ServerName="@ServerName" Host="Host" />
+                        break;
+                    }
+                    <ConsoleTab @ref="consoleTab" Host="Host" ServerName="@ServerName" Lines="SnapshotLines()" Version="linesVersion" Details="details" Summary="summary" />
+                    break;
+            }
+            </CascadingValue>
+        </div>
+    </div>
+
+    @if (copyMode != null)
+    {
+        <Modal Title="@(copyMode == "duplicate" ? "Dupliquer « " + ServerName + " »" : "Enregistrer « " + ServerName + " » comme modèle")" OnClose="CloseCopy">
+            <ChildContent>
+                <div class="field">
+                    <label>@(copyMode == "duplicate" ? "Nom du nouveau serveur" : "Nom du modèle")</label>
+                    <input class="input" @bind="copyName" @bind:event="oninput" disabled="@copying" />
+                </div>
+                <label class="check"><input type="checkbox" @bind="copyWorlds" disabled="@copying" /> Inclure les mondes / sauvegardes du jeu</label>
+                <span class="dim small">
+                    @(copyMode == "duplicate"
+                        ? (copyWorlds ? "La copie aura les mêmes mondes que l'original." : "La copie démarrera avec un monde tout neuf.")
+                        : (copyWorlds ? "Les serveurs créés depuis ce modèle auront ces mondes." : "Seuls les réglages, mods, plugins et fichiers du serveur sont gardés : chaque nouveau serveur aura un monde neuf."))
+                    Les journaux (logs) et rapports de crash ne sont pas copiés.
+                </span>
+                @if (summary.Alive) { <div class="notice warn">Le serveur tourne : pour une copie parfaite des mondes, arrête-le d'abord.</div> }
+                @if (copyStatus != null) { <div class="notice">@copyStatus</div> }
+            </ChildContent>
+            <Actions>
+                <button class="btn ghost" disabled="@copying" @onclick="CloseCopy">Annuler</button>
+                <button class="btn green" disabled="@(copying || string.IsNullOrWhiteSpace(copyName))" @onclick="DoCopy">@(copying ? "Copie en cours…" : copyMode == "duplicate" ? "Dupliquer" : "Créer le modèle")</button>
+            </Actions>
+        </Modal>
+    }
+
+    @if (exportOpen)
+    {
+        <Modal Title="@("Exporter « " + ServerName + " »")" OnClose="CloseExport">
+            <ChildContent>
+                <p class="small">Tout le serveur dans un seul fichier .zip : réglages, configs, plugins perso, mondes… Les mods et plugins du catalogue Modrinth
+                    et le serveur Minecraft lui-même ne sont pas copiés : ils sont <b>retéléchargés et vérifiés</b> à l'import. Le fichier reste donc léger.</p>
+                <label class="check"><input type="checkbox" @bind="exportWorlds" disabled="@exportBusy" /> Inclure les mondes</label>
+                <label class="check"><input type="checkbox" @bind="exportBackups" disabled="@exportBusy" /> Inclure les sauvegardes@(backupCount > 0 ? " (" + backupCount + ")" : "")</label>
+                <label class="check"><input type="checkbox" @bind="exportEverything" disabled="@exportBusy" /> Tout inclure (mods, plugins et serveur) : plus lourd, mais s'importe sans Internet</label>
+                @if (summary.Alive) { <div class="notice warn">Le serveur tourne : pour un export parfait des mondes, arrête-le d'abord.</div> }
+                @if (exportStatus != null) { <div class="notice">@exportStatus</div> }
+            </ChildContent>
+            <Actions>
+                <button class="btn ghost" disabled="@exportBusy" @onclick="CloseExport">Annuler</button>
+                <button class="btn green" disabled="@exportBusy" @onclick="DoExport">@(exportBusy ? "Export…" : Native.IsDesktop ? "Choisir où enregistrer…" : "⬇ Télécharger")</button>
+            </Actions>
+        </Modal>
+    }
+
+    @if (clientPackOpen)
+    {
+        <ClientPackDialog ServerName="@ServerName" OnClose="() => clientPackOpen = false" />
+    }
+
+    @if (iconOpen)
+    {
+        <Modal Title="Icône du serveur" OnClose="() => iconOpen = false">
+            <ChildContent>
+                <div class="icon-preview">
+                    @if (!string.IsNullOrEmpty(iconPreview ?? summary.Icon)) { <img src="@(iconPreview ?? summary.Icon)" alt="" /> }
+                    else { <ServerAvatar Name="@summary.Name" Large="true" ShowState="false" /> }
+                    <div class="stack" style="gap:8px">
+                        <label class="btn primary upload-btn">
+                            Choisir une image…
+                            <input type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp" @ref="iconInput" @onchange="IconChosen" />
+                        </label>
+                        <span class="dim small">PNG, JPG, GIF… L'image est recadrée en carré et réduite en 64 × 64.</span>
+                    </div>
+                </div>
+                @if (details != null && details.AddonLabel != null)
+                {
+                    <div class="notice">C'est aussi l'icône que les joueurs voient dans la liste des serveurs de Minecraft (fichier server-icon.png, pris en compte au prochain démarrage).</div>
+                }
+            </ChildContent>
+            <Actions>
+                @if (!string.IsNullOrEmpty(summary.Icon)) { <button class="btn ghost" @onclick="RemoveIcon">Retirer l'icône</button> }
+                <button class="btn ghost" @onclick="() => iconOpen = false">Annuler</button>
+                <button class="btn green" disabled="@(iconPreview == null)" @onclick="SaveIcon">Enregistrer</button>
+            </Actions>
+        </Modal>
+    }
+
+    @if (deleting)
+    {
+        <Modal Title="@("Supprimer « " + ServerName + " » ?")" OnClose="CloseDelete">
+            <ChildContent>
+                @if (summary.Alive)
+                {
+                    <div class="notice warn">Le serveur tourne : arrête-le d'abord.</div>
+                }
+                <p>Tout le dossier du serveur (mondes, réglages, mods…) va être <b>envoyé dans la Corbeille de Windows</b>. Tu pourras encore le récupérer depuis la Corbeille.</p>
+                <div class="field">
+                    <label>Pour confirmer, tape le nom du serveur : <span class="mono">@ServerName</span></label>
+                    <input class="input" @bind="deleteConfirm" @bind:event="oninput" disabled="@deleteBusy" placeholder="@ServerName" />
+                </div>
+                <label class="check"><input type="checkbox" @bind="deleteBackups" disabled="@deleteBusy" /> Supprimer aussi ses sauvegardes@(backupCount > 0 ? " (" + backupCount + ")" : "")</label>
+                @if (!deleteBackups && backupCount > 0) { <span class="dim small">Les sauvegardes restent dans le dossier des sauvegardes : tu pourras les restaurer dans un nouveau serveur.</span> }
+            </ChildContent>
+            <Actions>
+                <button class="btn ghost" disabled="@deleteBusy" @onclick="CloseDelete">Annuler</button>
+                <button class="btn red" disabled="@(deleteBusy || summary.Alive || deleteConfirm?.Trim() != ServerName)" @onclick="DoDelete">@(deleteBusy ? "Suppression…" : "Supprimer définitivement")</button>
+            </Actions>
+        </Modal>
+    }
+
+    @if (addresses != null)
+    {
+        <Modal Title="Adresse du serveur" OnClose="() => addresses = null">
+            <ChildContent>
+                <TunnelPanel ServerName="@ServerName" />
+                <ExtensionSlot Slot="Launcher_Serveur.Sdk.UiSlot.ServerAddress" ServerName="@ServerName" Host="Host" />
+                <p class="dim">Les autres adresses (clique pour copier) :</p>
+                <div class="list">
+                    @foreach (var a in addresses)
+                    {
+                        var value = a.Value;
+                        <div class="row selectable" @onclick="() => Copy(value)">
+                            <div class="main-col"><b>@a.Key</b><span class="mono">@a.Value</span></div>
+                            <span class="dim small">Copier</span>
+                        </div>
+                    }
+                </div>
+                <div class="notice">Pour l'IP publique, il faut ouvrir le port @(summary.Port) sur ta box (redirection de port).</div>
+            </ChildContent>
+            <Actions><button class="btn ghost" @onclick="() => addresses = null">Fermer</button></Actions>
+        </Modal>
+    }
+}
+
+@code {
+    [Parameter] public IServerHost Host { get; set; }
+    [Parameter] public string ServerName { get; set; }
+
+    private IServerHost subscribedHost;
+    private string subscribedServer;
+    private ServerVm summary;
+    private DetailsVm details;
+    private List<LineVm> lines = new List<LineVm>();
+    private int linesVersion;
+    private List<StatVm> stats = new List<StatVm>();
+    private string tab = "Console";
+    private string error;
+    private bool busy;
+    private bool renderPending;
+    private System.Threading.Timer statsTimer;
+    private List<KeyValuePair<string, string>> addresses;
+    private readonly object linesLock = new object();
+
+    /// <summary>Rôle sur CE serveur (les droits peuvent changer d'un serveur à l'autre).</summary>
+    private RemoteRole MyRole => summary?.MyRole ?? Host.Role;
+    private bool Can(RemoteRole role) => MyRole >= role;
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        // La palette (Ctrl+K) propose les onglets réellement disponibles
+        Shortcuts.ServerTabs = summary == null ? new List<string>() : Tabs.ToList();
+    }
+
+    private IEnumerable<string> Tabs
+    {
+        get
+        {
+            yield return "Console";
+            yield return "Joueurs";
+            yield return "Paramètres";
+            if (Can(RemoteRole.Admin) && details != null && details.AddonLabel != null) yield return details.AddonLabel;
+            if (Can(RemoteRole.Admin) && details != null && details.WorkshopLabel != null) yield return details.WorkshopLabel;
+            if (Can(RemoteRole.Admin)) yield return "Fichiers";
+            if (Can(RemoteRole.Admin)) yield return "Configuration";
+            yield return "Sauvegardes";
+            if (Can(RemoteRole.Admin) && details != null && details.MinecraftWorld) yield return "Monde";
+            if (Can(RemoteRole.Admin)) yield return "Automatisation";
+            foreach (var t in ExtensionTabs) yield return t;
+        }
+    }
+
+    /// <summary>Onglets ajoutés par les extensions (serveurs de cette machine, administrateurs).</summary>
+    private List<string> ExtensionTabs
+    {
+        get
+        {
+            var ext = Services.GetService(typeof(Launcher_Serveur.Core.Extensions.ExtensionManager)) as Launcher_Serveur.Core.Extensions.ExtensionManager;
+            if (ext == null || Host == null || Host.IsRemote || !Can(RemoteRole.Admin)) return new List<string>();
+            return ExtensionSlot.Titles(ext, Launcher_Serveur.Sdk.UiSlot.ServerTab, ServerName);
+        }
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Host == subscribedHost && ServerName == subscribedServer) return;
+        await Unsubscribe();
+        subscribedHost = Host;
+        subscribedServer = ServerName;
+        summary = Host.Servers.FirstOrDefault(s => s.Name == ServerName);
+        details = null;
+        error = null;
+        stats = new List<StatVm>();
+        lock (linesLock) lines = new List<LineVm>();
+        if (!Tabs.Contains(tab)) tab = "Console";
+
+        Host.Line += OnLine;
+        Host.Changed += OnHostChanged;
+        Shortcuts.Pressed -= OnShortcut;
+        Shortcuts.Pressed += OnShortcut;
+        try
+        {
+            var history = await Host.SubscribeAsync(ServerName);
+            lock (linesLock) { lines.InsertRange(0, history); Trim(); }
+            linesVersion++;
+            details = await Host.GetDetailsAsync(ServerName);
+            if (summary == null) summary = details.Summary;
+        }
+        catch (Exception ex) { error = ex.Message; }
+
+        statsTimer = new System.Threading.Timer(async _ => await LoadStats(), null, 0, 2000);
+    }
+
+    private async Task Unsubscribe()
+    {
+        if (statsTimer != null) { statsTimer.Dispose(); statsTimer = null; }
+        if (subscribedHost != null)
+        {
+            subscribedHost.Line -= OnLine;
+            subscribedHost.Changed -= OnHostChanged;
+            try { await subscribedHost.UnsubscribeAsync(subscribedServer); } catch { }
+        }
+    }
+
+    public void Dispose()
+    {
+        Shortcuts.Pressed -= OnShortcut;
+        var ignored = Unsubscribe();
+    }
+
+    // ───────── Raccourcis clavier ─────────
+
+    private ConsoleTab consoleTab;
+
+    private void OnShortcut(string keys)
+    {
+        InvokeAsync(async () =>
+        {
+            if (summary == null || deleting || iconOpen || copyMode != null) return;
+            if (keys.StartsWith("tab:"))
+            {
+                string t = keys.Substring(4);
+                if (Tabs.Contains(t)) { tab = t; StateHasChanged(); }
+                return;
+            }
+            if (keys.StartsWith("ctrl+") && keys.Length == 6 && char.IsDigit(keys[5]))
+            {
+                var list = Tabs.ToList();
+                int i = keys[5] - '1';
+                if (i >= 0 && i < list.Count) { tab = list[i]; StateHasChanged(); }
+                return;
+            }
+            bool mod = Can(RemoteRole.Moderator);
+            switch (keys)
+            {
+                case "ctrl+shift+d":
+                    if (mod && !summary.Active && !busy) await Start();
+                    break;
+                case "ctrl+shift+x":
+                    if (mod && summary.Alive) { await Run(h => h.StopAsync(ServerName)); Toasts.Show("Arrêt de « " + ServerName + " »…"); }
+                    break;
+                case "ctrl+shift+r":
+                    if (mod && summary.Alive) { await Run(h => h.RestartAsync(ServerName)); Toasts.Show("Redémarrage de « " + ServerName + " »…"); }
+                    break;
+                case "ctrl+shift+b":
+                    if (mod && !summary.BackupInProgress) await Backup();
+                    break;
+                case "/":
+                case "ctrl+f":
+                    if (tab != "Console") { tab = "Console"; StateHasChanged(); await Task.Delay(60); }
+                    if (consoleTab != null)
+                    {
+                        if (keys == "/") await consoleTab.FocusInput(); else await consoleTab.FocusFilter();
+                    }
+                    break;
+            }
+        });
+    }
+
+    private List<LineVm> SnapshotLines()
+    {
+        lock (linesLock) return lines.ToList();
+    }
+
+    private void Trim()
+    {
+        if (lines.Count > 3000) lines.RemoveRange(0, lines.Count - 2000);
+    }
+
+    private void OnLine(string server, LineVm line)
+    {
+        if (server != ServerName || line == null) return;
+        lock (linesLock) { lines.Add(line); Trim(); }
+        linesVersion++;
+        ScheduleRender();
+    }
+
+    private void OnHostChanged(string server)
+    {
+        if (server != null && server != ServerName) return;
+        var s = Host.Servers.FirstOrDefault(x => x.Name == ServerName);
+        if (s != null)
+        {
+            bool stateChanged = summary == null || summary.State != s.State;
+            summary = s;
+            if (stateChanged) { var ignored = ReloadDetails(); }
+        }
+        ScheduleRender();
+    }
+
+    // Regroupe les rendus : la console peut recevoir des centaines de lignes par seconde
+    private void ScheduleRender()
+    {
+        if (renderPending) return;
+        renderPending = true;
+        InvokeAsync(async () =>
+        {
+            await Task.Delay(120);
+            renderPending = false;
+            StateHasChanged();
+        });
+    }
+
+    private async Task LoadStats()
+    {
+        try
+        {
+            if (summary == null || !summary.Alive) { if (stats.Count > 0) { stats = new List<StatVm>(); ScheduleRender(); } return; }
+            stats = await Host.StatsAsync(ServerName);
+            ScheduleRender();
+        }
+        catch { }
+    }
+
+    private async Task ReloadDetails()
+    {
+        try
+        {
+            details = await Host.GetDetailsAsync(ServerName);
+            ScheduleRender();
+        }
+        catch { }
+    }
+
+    private void OnDetailsChanged(DetailsVm d)
+    {
+        details = d;
+        if (d != null && d.Summary != null) summary = d.Summary;
+        StateHasChanged();
+    }
+
+    private async Task Start()
+    {
+        busy = true;
+        tab = "Console";
+        try { await ServerActions.StartAsync(Host, ServerName, Dialogs, Toasts); }
+        finally { busy = false; }
+    }
+
+    private Task Backup() => Run(h => h.BackupAsync(ServerName), "Sauvegarde lancée.");
+
+    private async Task Kill()
+    {
+        if (!await Dialogs.Confirm("Forcer l'arrêt", "Forcer l'arrêt de « " + ServerName + " » ?\nLe monde ne sera pas sauvegardé, des données récentes peuvent être perdues.", "Kill", true)) return;
+        await Run(h => h.KillAsync(ServerName));
+    }
+
+    private async Task Run(Func<IServerHost, Task> action, string success = null)
+    {
+        try
+        {
+            await action(Host);
+            if (success != null) Toasts.Success(success);
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    private void OpenFolder()
+    {
+        if (details != null && details.Folder != null) Native.OpenFolder(details.Folder);
+    }
+
+    private async Task ShowAddresses()
+    {
+        string suffix = summary.Port.HasValue ? ":" + summary.Port.Value : "";
+        addresses = new List<KeyValuePair<string, string>>
+        {
+            new KeyValuePair<string, string>("Réseau local (même box)", Network.GetLocalIp() + suffix),
+            new KeyValuePair<string, string>("Ce PC uniquement", "localhost" + suffix),
+        };
+        foreach (var a in ConnectionMethods.GetLocalAddresses().Where(x => x.Method != ConnectionMethods.Lan))
+            addresses.Add(new KeyValuePair<string, string>(a.Method, a.Address + suffix));
+        StateHasChanged();
+        string pub = await Network.GetPublicIpAsync();
+        if (pub != null && addresses != null)
+        {
+            addresses.Insert(0, new KeyValuePair<string, string>("Internet (amis à distance)", pub + suffix));
+            StateHasChanged();
+        }
+    }
+
+    // ───────── Export ─────────
+
+    private bool clientPackOpen, modServer;
+
+    private void ToggleMore()
+    {
+        moreOpen = !moreOpen;
+        if (!moreOpen || Host.IsRemote || State.Local == null) return;
+        var s = State.Local.GetInstance(ServerName);
+        try { modServer = s != null && ModManager.GetContext(s).ProjectType == "mod"; } catch { modServer = false; }
+    }
+    private bool exportOpen, exportWorlds = true, exportBackups, exportEverything, exportBusy;
+    private string exportStatus;
+
+    private async Task OpenExport()
+    {
+        moreOpen = false;
+        exportStatus = null;
+        exportOpen = true;
+        try { backupCount = (await Host.BackupsAsync(ServerName)).Count; } catch { backupCount = 0; }
+    }
+
+    private void CloseExport()
+    {
+        if (!exportBusy) exportOpen = false;
+    }
+
+    private async Task DoExport()
+    {
+        if (Host.IsRemote || State.Local == null) return;
+        var s = State.Local.GetInstance(ServerName);
+        if (s == null) return;
+        string path = Native.SaveFile("Exporter « " + ServerName + " »", ServerName + " (export " + DateTime.Now.ToString("yyyy-MM-dd") + ").zip");
+        if (path == null) return;
+        exportBusy = true;
+        exportStatus = "Préparation…";
+        try
+        {
+            var options = new ExportOptions { IncludeWorlds = exportWorlds, IncludeBackups = exportBackups, IncludeEverything = exportEverything };
+            string result = await Packs.ExportAsync(s, path, options, text => { exportStatus = text; InvokeAsync(StateHasChanged); });
+            exportOpen = false;
+            StateHasChanged();
+            if (!Native.IsDesktop)
+            {
+                // Navigateur : le fichier se télécharge
+                await Native.DeliverAsync(path);
+                Toasts.Success(result);
+            }
+            else if (await Dialogs.Confirm("Export terminé", result + "\n\nPour le réimporter (ici ou sur un autre PC) : « ＋ Nouveau serveur » → « 📦 Importer ».", "Ouvrir le dossier"))
+                Native.OpenFolder(System.IO.Path.GetDirectoryName(path));
+        }
+        catch (Exception ex) { exportStatus = null; Toasts.Error(ex); }
+        finally { exportBusy = false; }
+    }
+
+    // ───────── Icône ─────────
+
+    private bool iconOpen;
+    private string iconPreview;
+    private ElementReference iconInput;
+
+    private void OpenIconPicker()
+    {
+        moreOpen = false;
+        iconPreview = null;
+        iconOpen = true;
+    }
+
+    private void AvatarClick()
+    {
+        if (Can(RemoteRole.Admin)) OpenIconPicker();
+    }
+
+    private async Task IconChosen()
+    {
+        try
+        {
+            iconPreview = await JS.InvokeAsync<string>("launcher.readImageAsIcon", iconInput, 64);
+            if (iconPreview == null) Toasts.Error("Impossible de lire cette image.");
+        }
+        catch (Exception ex) { Toasts.Error("Impossible de lire cette image : " + ex.Message); }
+    }
+
+    private async Task SaveIcon()
+    {
+        try
+        {
+            await Host.SetIconAsync(ServerName, iconPreview.Substring(iconPreview.IndexOf(',') + 1));
+            iconOpen = false;
+            await Host.RefreshAsync();
+            Toasts.Success("Icône changée.");
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    private async Task RemoveIcon()
+    {
+        try
+        {
+            await Host.SetIconAsync(ServerName, null);
+            iconOpen = false;
+            await Host.RefreshAsync();
+            Toasts.Show("Icône retirée.");
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    // ───────── Suppression ─────────
+
+    private bool deleting, deleteBackups, deleteBusy;
+    private string deleteConfirm;
+    private int backupCount;
+
+    private async Task OpenDelete()
+    {
+        moreOpen = false;
+        deleteConfirm = "";
+        deleteBackups = false;
+        deleting = true;
+        try { backupCount = (await Host.BackupsAsync(ServerName)).Count; } catch { backupCount = 0; }
+    }
+
+    private void CloseDelete()
+    {
+        if (!deleteBusy) deleting = false;
+    }
+
+    private async Task DoDelete()
+    {
+        if (Host.IsRemote || State.Local == null) return;
+        var s = State.Local.GetInstance(ServerName);
+        if (s == null) return;
+        deleteBusy = true;
+        try
+        {
+            string result = await ServerDeleter.DeleteAsync(State.Local.Manager, s, deleteBackups);
+            deleting = false;
+            Toasts.Success(result);
+            State.Show(View.Home);
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+        finally { deleteBusy = false; }
+    }
+
+    // ───────── Dupliquer / modèle ─────────
+
+    private bool moreOpen, copyWorlds, copying;
+    private string copyMode, copyName, copyStatus;
+
+    private void OpenCopy(string mode)
+    {
+        moreOpen = false;
+        copyMode = mode;
+        copyName = mode == "duplicate" ? ServerName + " (copie)" : ServerName;
+        copyWorlds = mode == "duplicate";
+        copyStatus = null;
+    }
+
+    private void CloseCopy()
+    {
+        if (!copying) copyMode = null;
+    }
+
+    private async Task DoCopy()
+    {
+        if (Host.IsRemote || State.Local == null) return;
+        var s = State.Local.GetInstance(ServerName);
+        if (s == null) return;
+        copying = true;
+        copyStatus = "Copie en cours…";
+        Action<string> progress = text => { copyStatus = text; InvokeAsync(StateHasChanged); };
+        try
+        {
+            string name = copyName.Trim();
+            if (copyMode == "duplicate")
+            {
+                string result = await Templates.DuplicateAsync(s, name, copyWorlds, progress);
+                copyMode = null;
+                StateHasChanged();
+                await Dialogs.Alert("Serveur dupliqué", result);
+                State.SelectServer(State.Local, name);
+            }
+            else
+            {
+                string result = await Templates.SaveAsTemplateAsync(s, name, copyWorlds, progress);
+                copyMode = null;
+                StateHasChanged();
+                await Dialogs.Alert("Modèle créé", result + "\n\nPour l'utiliser : « ＋ Nouveau serveur » → « Depuis un modèle ».");
+            }
+        }
+        catch (Exception ex) { copyStatus = null; Toasts.Error(ex); }
+        finally { copying = false; }
+    }
+
+    private void Copy(string value)
+    {
+        if (Native.Copy(value)) Toasts.Success("Adresse copiée : " + value);
+    }
+}

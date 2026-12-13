@@ -1,0 +1,222 @@
+@* Palette de commandes (Ctrl+K) et aide des raccourcis (?) *@
+@implements IDisposable
+@inject AppState State
+@inject ShortcutService Shortcuts
+@inject IJSRuntime JS
+
+@if (mode == "palette")
+{
+    <div class="palette-backdrop" @onclick="Close">
+        <div class="palette" @onclick:stopPropagation="true">
+            <input class="input palette-input" placeholder="Aller à un serveur, lancer une action…" value="@query"
+                   @oninput="OnInput" @onkeydown="OnKey" @ref="input" autocomplete="off" spellcheck="false" />
+            <div class="palette-list">
+                @if (items.Count == 0) { <div class="palette-empty dim">Rien ne correspond à « @query ».</div> }
+                @for (int i = 0; i < items.Count; i++)
+                {
+                    var it = items[i];
+                    int index = i;
+                    @if (index == 0 || items[index - 1].Group != it.Group) { <div class="palette-group">@it.Group</div> }
+                    <button class="palette-item @(index == selected ? "selected" : "")" @onmousemove="() => selected = index" @onclick="() => Run(index)">
+                        <span class="palette-icon">
+                            @if (it.Avatar != null) { <ServerAvatar Icon="@it.Avatar.Icon" Name="@it.Avatar.Name" State="@it.Avatar.State" /> }
+                            else { @it.Icon }
+                        </span>
+                        <span class="grow">
+                            <span class="palette-title">@it.Title</span>
+                            @if (!string.IsNullOrEmpty(it.Sub)) { <span class="dim small"> · @it.Sub</span> }
+                        </span>
+                        @if (!string.IsNullOrEmpty(it.Keys)) { <kbd>@it.Keys</kbd> }
+                    </button>
+                }
+            </div>
+            <div class="palette-foot dim small">↑↓ choisir · Entrée valider · Échap fermer · <a @onclick="ShowHelp">tous les raccourcis (?)</a></div>
+        </div>
+    </div>
+}
+else if (mode == "help")
+{
+    <div class="palette-backdrop" @onclick="Close">
+        <div class="palette help" @onclick:stopPropagation="true" tabindex="-1" @onkeydown="OnHelpKey" @ref="helpBox">
+            <h2>Raccourcis clavier</h2>
+            @foreach (var g in ShortcutService.All.GroupBy(s => s.Group))
+            {
+                <div class="palette-group">@g.Key</div>
+                @foreach (var s in g)
+                {
+                    <div class="help-row"><kbd>@s.Label</kbd><span>@s.Help</span></div>
+                }
+            }
+            <div class="actions"><button class="btn ghost" @onclick="Close">Fermer</button></div>
+        </div>
+    </div>
+}
+
+@code {
+    private class Item
+    {
+        public string Group, Icon, Title, Sub, Keys, Search;
+        public ServerVm Avatar;
+        public Action Run;
+    }
+
+    private string mode;
+    private string query = "";
+    private List<Item> items = new List<Item>();
+    private int selected;
+    private ElementReference input, helpBox;
+    private bool focusPending;
+
+    protected override void OnInitialized() => Shortcuts.Pressed += OnShortcut;
+    public void Dispose() => Shortcuts.Pressed -= OnShortcut;
+
+    private void OnShortcut(string keys)
+    {
+        if (keys == "ctrl+k") InvokeAsync(() => { if (mode == "palette") Close(); else Open(); });
+        else if (keys == "?") InvokeAsync(ShowHelp);
+    }
+
+    public void Open()
+    {
+        mode = "palette";
+        query = "";
+        Build();
+        focusPending = true;
+        StateHasChanged();
+    }
+
+    private void ShowHelp()
+    {
+        mode = "help";
+        focusPending = true;
+        StateHasChanged();
+    }
+
+    private void Close()
+    {
+        mode = null;
+        StateHasChanged();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!focusPending || mode == null) return;
+        focusPending = false;
+        try
+        {
+            if (mode == "palette") { await JS.InvokeVoidAsync("launcher.focus", input); await JS.InvokeVoidAsync("launcher.hookCommandInput", input); }
+            else await JS.InvokeVoidAsync("launcher.focus", helpBox);
+        }
+        catch { }
+    }
+
+    private void OnInput(ChangeEventArgs e)
+    {
+        query = e.Value as string ?? "";
+        Build();
+    }
+
+    private void OnKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") Close();
+        else if (e.Key == "ArrowDown" && items.Count > 0) selected = (selected + 1) % items.Count;
+        else if (e.Key == "ArrowUp" && items.Count > 0) selected = (selected - 1 + items.Count) % items.Count;
+        else if (e.Key == "Enter") Run(selected);
+    }
+
+    private void OnHelpKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") Close();
+    }
+
+    private void Run(int index)
+    {
+        if (index < 0 || index >= items.Count) return;
+        var action = items[index].Run;
+        Close();
+        action();
+    }
+
+    private void Build()
+    {
+        var all = new List<Item>();
+        var selectedHost = State.View == View.Server ? State.SelectedHost : null;
+        var current = selectedHost?.Servers.FirstOrDefault(s => s.Name == State.SelectedServer);
+
+        // Actions sur le serveur ouvert
+        if (current != null)
+        {
+            string n = current.Name;
+            var h = selectedHost;
+            if ((current.MyRole ?? h.Role) >= RemoteRole.Moderator)
+            {
+                if (!current.Active) all.Add(Action(n, "▶", "Démarrer « " + n + " »", "ctrl+shift+d", "Ctrl+Maj+D"));
+                if (current.Alive)
+                {
+                    all.Add(Action(n, "■", "Arrêter « " + n + " »", "ctrl+shift+x", "Ctrl+Maj+X"));
+                    all.Add(Action(n, "⟳", "Redémarrer « " + n + " »", "ctrl+shift+r", "Ctrl+Maj+R"));
+                }
+                all.Add(Action(n, "💾", "Sauvegarder « " + n + " »", "ctrl+shift+b", "Ctrl+Maj+B"));
+                all.Add(Action(n, "⌨", "Écrire une commande dans la console", "/", "/"));
+            }
+            foreach (var t in Shortcuts.ServerTabs.ToList())
+            {
+                string tab = t;
+                all.Add(new Item { Group = "Serveur ouvert : " + n, Icon = "↪", Title = "Onglet " + tab, Search = "onglet " + tab, Run = () => Shortcuts.Raise("tab:" + tab) });
+            }
+        }
+
+        // Aller à un serveur
+        foreach (var h in State.Hosts)
+        {
+            var host = h;
+            foreach (var s in h.Servers)
+            {
+                string name = s.Name;
+                all.Add(new Item
+                {
+                    Group = "Serveurs",
+                    Avatar = s,
+                    Title = s.Name,
+                    Sub = s.Game + " · " + s.StateText + (h.IsRemote ? " · 🌐 " + h.Title : ""),
+                    Search = s.Name + " " + s.Game + " " + h.Title,
+                    Run = () => State.SelectServer(host, name),
+                });
+            }
+        }
+
+        // Pages (pas sur l'interface web)
+        if (!State.IsWeb)
+        {
+        all.Add(Page("🏠", "Tableau de bord", View.Home, "Ctrl+H"));
+        all.Add(Page("＋", "Nouveau serveur", View.NewServer, "Ctrl+N"));
+        all.Add(Page("📡", "Partager mes serveurs", View.Share, null));
+        all.Add(Page("🌐", "Autres machines", View.Friends, null));
+        all.Add(Page("⚙", "Paramètres", View.Settings, "Ctrl+,"));
+        }
+        all.Add(new Item { Group = "Aide", Icon = "⌨", Title = "Raccourcis clavier", Keys = "?", Search = "aide raccourcis clavier", Run = ShowHelp });
+
+        // Filtre : tous les mots tapés doivent apparaître (sans tenir compte des accents)
+        var words = Normalize(query).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        items = all.Where(i => words.All(w => Normalize(i.Search ?? i.Title).Contains(w))).Take(40).ToList();
+        selected = 0;
+    }
+
+    private Item Action(string server, string icon, string title, string keys, string label)
+    {
+        return new Item { Group = "Serveur ouvert : " + server, Icon = icon, Title = title, Keys = label, Search = title, Run = () => Shortcuts.Raise(keys) };
+    }
+
+    private Item Page(string icon, string title, View view, string keys)
+    {
+        return new Item { Group = "Pages", Icon = icon, Title = title, Keys = keys, Search = title, Run = () => State.Show(view) };
+    }
+
+    private static string Normalize(string s)
+    {
+        var d = (s ?? "").ToLowerInvariant().Normalize(System.Text.NormalizationForm.FormD);
+        var sb = new System.Text.StringBuilder();
+        foreach (char c in d) if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.NonSpacingMark) sb.Append(c);
+        return sb.ToString();
+    }
+}

@@ -1,0 +1,262 @@
+@inject ToastService Toasts
+@inject DialogService Dialogs
+@implements IDisposable
+
+<div class="card stack">
+    <div class="card-title-row">
+        <h3>⬆ Version du serveur</h3>
+        <button class="btn ghost small" disabled="@loading" @onclick="() => Load(true)">↻ Vérifier</button>
+    </div>
+
+    @if (vm == null)
+    {
+        <span class="dim small">Recherche des nouvelles versions…</span>
+    }
+    else if (!vm.Supported)
+    {
+        <span class="dim small">@vm.Reason</span>
+    }
+    else
+    {
+        <div class="version-now">@InstalledText</div>
+
+        @if (vm.Busy)
+        {
+            <div class="notice">Mise à jour en cours : suis la progression dans la console.</div>
+        }
+        else
+        {
+            @if (!string.IsNullOrEmpty(vm.LatestBuild))
+            {
+                <div class="version-row">
+                    <div class="grow">
+                        <b>@BuildText</b>
+                        @if (vm.LatestBuildUnstable)
+                        {
+                            <div class="dim small">Version de test, même version de Minecraft : elle peut contenir des bugs.</div>
+                        }
+                        else
+                        {
+                            <div class="dim small">Corrections et améliorations, même version de Minecraft : les joueurs n'ont rien à faire.</div>
+                        }
+                    </div>
+                    <button class="btn primary" @onclick="() => Upgrade(null)">Mettre à jour</button>
+                </div>
+            }
+            @if (vm.NewerVersions.Count > 0)
+            {
+                <div class="version-row">
+                    <div class="grow">
+                        <b>Nouvelle version de Minecraft</b>
+                        <div class="dim small">Les joueurs devront aussi mettre à jour leur jeu. Les plugins et mods sont vérifiés avant.</div>
+                    </div>
+                    <select class="input narrow-select" @bind="target">
+                        @foreach (var v in vm.NewerVersions) { <option value="@v">@VersionLabel(v)</option> }
+                    </select>
+                    <button class="btn ghost" @onclick="() => upgradeTo = target">Passer à cette version</button>
+                </div>
+            }
+            @if (string.IsNullOrEmpty(vm.LatestBuild) && vm.NewerVersions.Count == 0 && string.IsNullOrEmpty(vm.CheckError))
+            {
+                <span class="badge st-Running">✓ À jour</span>
+            }
+        }
+        @if (!string.IsNullOrEmpty(vm.CheckError)) { <span class="notice warn">@vm.CheckError</span> }
+        <label class="check">
+            <input type="checkbox" checked="@vm.AllowUnstable" disabled="@(loading || vm.Busy)" @onchange="e => SetUnstable((bool)e.Value)" />
+            Proposer aussi les versions bêta et de test
+        </label>
+        @if (vm.AllowUnstable)
+        {
+            <span class="dim small">Snapshots, pre-releases, builds bêta de Paper ou de Fabric… Elles peuvent contenir des bugs ou abîmer le monde : la sauvegarde faite avant chaque mise à jour permet de revenir en arrière.</span>
+        }
+        <span class="dim small">Avant de changer de version, le monde est sauvegardé. Le serveur fait ensuite un démarrage d'essai : s'il ne démarre pas, le launcher remet l'ancienne version tout seul.</span>
+    }
+
+    @if (vm != null && !string.IsNullOrEmpty(vm.LastResult) && !vm.Busy)
+    {
+        <div class="notice @(vm.LastFailed ? "error" : "ok") stack-tight">
+            <span class="pre">@vm.LastResult <span class="dim small">(@vm.LastTime)</span></span>
+            @foreach (var l in vm.LastAddons) { <span>@l</span> }
+        </div>
+    }
+    @if (vm != null && vm.Waiting.Count > 0 && !vm.Busy)
+    {
+        <div class="compat-group">
+            <div class="compat-title">En attente d'une version compatible</div>
+            @foreach (var w in vm.Waiting)
+            {
+                var wa = w;
+                <div class="compat-row">
+                    <span class="compat-icon letter">@(string.IsNullOrEmpty(w.Title) ? "?" : w.Title.Substring(0, 1).ToUpperInvariant())</span>
+                    <div class="grow compat-name">
+                        <b translate="no">@w.Title</b>
+                        <span class="dim small">@WaitingText(w)</span>
+                    </div>
+                    @if (w.Available)
+                    {
+                        <button class="btn primary small" disabled="@(Running || waitingBusy)" title="@(Running ? "Arrête le serveur d'abord" : "")" @onclick='() => Waiting(wa, "resume")'>Installer et réactiver</button>
+                    }
+                    <button class="btn ghost small" disabled="@waitingBusy" @onclick='() => Waiting(wa, "forget")'>Ne plus surveiller</button>
+                </div>
+            }
+            @if (Running && vm.Waiting.Any(w => w.Available)) { <span class="dim small">Arrête le serveur pour installer la nouvelle version.</span> }
+        </div>
+    }
+    @if (vm != null && vm.CanRollback && !vm.Busy)
+    {
+        <div class="btn-row">
+            <button class="btn ghost small" @onclick="Rollback">@RollbackText</button>
+        </div>
+    }
+</div>
+
+@if (upgradeTo != null)
+{
+    <UpgradeDialog Host="Host" ServerName="@ServerName" Version="@upgradeTo" IsTest="@vm.TestVersions.Contains(upgradeTo)" Running="@Running"
+                   OnClose="() => upgradeTo = null" OnStarted="UpgradeStarted" />
+}
+
+@code {
+    [Parameter] public IServerHost Host { get; set; }
+    [Parameter] public string ServerName { get; set; }
+    [Parameter] public bool Running { get; set; }
+
+    private VersionVm vm;
+    private string upgradeTo;
+    private bool waitingBusy;
+
+    private string WaitingText(Launcher_Serveur.Core.Games.Minecraft.WaitingAddon w) => w.Available
+        ? "Version " + w.AvailableVersion + " disponible pour Minecraft " + w.GameVersion + "."
+        : "Désactivé : pas encore de version pour Minecraft " + w.GameVersion + ". Vérifié régulièrement.";
+
+    private async Task UpgradeStarted()
+    {
+        upgradeTo = null;
+        await Task.Delay(500);
+        await Load(false);
+    }
+
+    private async Task Waiting(Launcher_Serveur.Core.Games.Minecraft.WaitingAddon w, string action)
+    {
+        waitingBusy = true;
+        try
+        {
+            string r = await Host.WaitingAddonAsync(ServerName, w.FileName, action);
+            if (!string.IsNullOrEmpty(r)) Toasts.Success(r);
+            await Load(false);
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+        finally { waitingBusy = false; }
+    }
+    private string target;
+    private bool loading;
+    private System.Threading.Timer timer;
+    private string loadedFor;
+
+    private string InstalledText => "Installé : " + Describe(vm.Type, vm.Version, vm.Build);
+    private string BuildText
+    {
+        get
+        {
+            if (vm.Type == "Fabric") return vm.LatestBuildUnstable ? "Nouveau loader Fabric (test) : " + vm.LatestBuild : "Nouveau loader Fabric : " + vm.LatestBuild;
+            return vm.LatestBuildUnstable ? "Nouvelle build de test : " + vm.LatestBuild : "Nouvelle build disponible : " + vm.LatestBuild;
+        }
+    }
+
+    private string VersionLabel(string v) => vm.TestVersions.Contains(v) ? v + " (test)" : v;
+
+    private async Task SetUnstable(bool allow)
+    {
+        loading = true;
+        try
+        {
+            vm = await Host.SetUnstableAsync(ServerName, allow);
+            if (vm != null && vm.NewerVersions.Count > 0 && (target == null || !vm.NewerVersions.Contains(target))) target = vm.NewerVersions[0];
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+        finally { loading = false; }
+    }
+    private string RollbackText => "↩ Revenir à " + vm.RollbackTo;
+
+    private static string Describe(string type, string version, string build)
+    {
+        if (string.IsNullOrEmpty(build)) return type + " " + version;
+        return type == "Fabric" ? type + " " + version + " (loader " + build + ")" : type + " " + version + " build " + build;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (loadedFor == ServerName) return;
+        loadedFor = ServerName;
+        vm = null;
+        await Load(false);
+    }
+
+    private async Task Load(bool manual)
+    {
+        loading = true;
+        try
+        {
+            vm = await Host.VersionAsync(ServerName);
+            if (vm != null && vm.NewerVersions.Count > 0 && (target == null || !vm.NewerVersions.Contains(target))) target = vm.NewerVersions[0];
+            if (manual && vm != null && vm.Supported && string.IsNullOrEmpty(vm.CheckError) && string.IsNullOrEmpty(vm.LatestBuild) && vm.NewerVersions.Count == 0)
+                Toasts.Success("Le serveur est à jour.");
+        }
+        catch (Exception ex)
+        {
+            vm = new VersionVm { Reason = ex.Message };
+        }
+        finally { loading = false; }
+        WatchWhileBusy();
+    }
+
+    /// <summary>Pendant la mise à jour : on regarde l'avancement toutes les 3 secondes.</summary>
+    private void WatchWhileBusy()
+    {
+        timer?.Dispose();
+        timer = null;
+        if (vm == null || !vm.Busy) return;
+        timer = new System.Threading.Timer(_ => InvokeAsync(async () => { await Load(false); StateHasChanged(); }), null, 3000, System.Threading.Timeout.Infinite);
+    }
+
+    private async Task Upgrade(string version)
+    {
+        string message = version == null
+            ? "Le monde est sauvegardé, puis la nouvelle build est installée et testée."
+            : "Le monde est sauvegardé, puis Minecraft " + version + " est installé et testé. Une fois que des joueurs ont joué dessus, revenir en arrière remettra le monde d'avant la mise à jour.";
+        bool test = version == null ? vm.LatestBuildUnstable : vm.TestVersions.Contains(version);
+        if (test) message += "\n\nC'est une version de test : elle peut contenir des bugs ou abîmer le monde.";
+        else if (vm.AllowUnstable) message += "\n\nVersions bêta activées : s'il n'existe qu'une build de test pour cette version, c'est elle qui est installée.";
+        if (Running) message += "\n\nLe serveur va être arrêté pendant la mise à jour (les joueurs connectés sont prévenus 10 secondes avant), puis relancé.";
+        if (!await Dialogs.Confirm("Mettre à jour le serveur", message, "Mettre à jour")) return;
+        try
+        {
+            await Host.UpgradeAsync(ServerName, version ?? "");
+            Toasts.Show("Mise à jour lancée : suis la progression dans la console.");
+            await Task.Delay(500);
+            await Load(false);
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    private async Task Rollback()
+    {
+        string message = vm.RollbackRestoresWorld
+            ? "Le serveur revient à " + vm.RollbackTo + ", avec le monde tel qu'il était juste avant la mise à jour : ce qui a été construit depuis sera perdu."
+            : "Le serveur revient à " + vm.RollbackTo + ". Le monde n'est pas touché.";
+        if (vm.RollbackRestoresAddons) message += "\n\nLes plugins et mods reviennent aussi comme avant la mise à jour.";
+        if (Running) message += "\n\nLe serveur va être arrêté puis relancé.";
+        if (!await Dialogs.Confirm("Revenir à l'ancienne version", message, "Revenir en arrière", vm.RollbackRestoresWorld)) return;
+        try
+        {
+            await Host.RollbackVersionAsync(ServerName);
+            Toasts.Show("Retour à l'ancienne version lancé : suis la progression dans la console.");
+            await Task.Delay(500);
+            await Load(false);
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    public void Dispose() { timer?.Dispose(); }
+}

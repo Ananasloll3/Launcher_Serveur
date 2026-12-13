@@ -1,0 +1,76 @@
+@* Filet de sécurité de l'interface : une erreur imprévue dans une page (un bouton, un affichage…)
+   ne fige plus tout le launcher. L'erreur est notée dans erreurs.log, un message s'affiche et la page repart.
+   Si la même page plante en boucle, on affiche une carte d'erreur à la place. *@
+@inherits ErrorBoundaryBase
+@inject ToastService Toasts
+
+@if (CurrentException == null)
+{
+    @ChildContent
+}
+else if (stuck)
+{
+    <div class="card stack">
+        <h3>Cette page n'arrive pas à s'afficher</h3>
+        <span class="dim">Une erreur se répète. Le reste du launcher fonctionne : tu peux aller sur une autre page, ou réessayer.</span>
+        <span class="mono small selectable-text">@CurrentException.Message</span>
+        <div class="btn-row">
+            <button class="btn primary" @onclick="Retry">Réessayer</button>
+        </div>
+        <span class="dim small">Les détails sont notés dans le fichier erreurs.log du launcher.</span>
+    </div>
+}
+
+@code {
+    /// <summary>Quand cette valeur change (autre page, autre serveur), la page repart de zéro.</summary>
+    [Parameter] public string Context { get; set; }
+
+    private readonly List<DateTime> recent = new List<DateTime>();
+    private bool stuck, recoverAfterRender;
+    private string lastContext;
+
+    protected override void OnInitialized()
+    {
+        MaximumErrorCount = int.MaxValue;
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (Context != lastContext)
+        {
+            lastContext = Context;
+            if (CurrentException != null) Retry();
+        }
+    }
+
+    protected override Task OnErrorAsync(Exception exception)
+    {
+        ErrorLog.Write("Interface", exception);
+        var now = DateTime.Now;
+        recent.RemoveAll(t => now - t > TimeSpan.FromSeconds(10));
+        recent.Add(now);
+        if (recent.Count >= 3)
+        {
+            stuck = true;
+            return Task.CompletedTask;
+        }
+        Toasts.Error("Une erreur inattendue s'est produite : " + exception.Message);
+        // La page est réaffichée juste après ce rendu (pas avant : l'erreur doit d'abord être enregistrée)
+        recoverAfterRender = true;
+        return Task.CompletedTask;
+    }
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (!recoverAfterRender) return;
+        recoverAfterRender = false;
+        if (CurrentException != null && !stuck) Recover();
+    }
+
+    private void Retry()
+    {
+        stuck = false;
+        recent.Clear();
+        Recover();
+    }
+}

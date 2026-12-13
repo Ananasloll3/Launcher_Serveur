@@ -1,0 +1,55 @@
+@* Graphique CPU / RAM des 5 dernières minutes (SVG) *@
+<div class="chart">
+    <div class="legend">
+        <span class="cpu">● CPU @(last != null ? last.Cpu.ToString("0") : "-") %</span>
+        <span class="ram">● RAM @(last != null ? Format.Bytes(last.Ram) : "-")</span>
+    </div>
+    @if (Samples == null || Samples.Count < 2)
+    {
+        <div class="dim small" style="height:72px;display:grid;place-items:center;">Les courbes apparaissent quand le serveur tourne</div>
+    }
+    else
+    {
+        <svg viewBox="0 0 300 72" preserveAspectRatio="none">
+            <line x1="0" y1="18" x2="300" y2="18" stroke="#2c2c36" stroke-width="1" />
+            <line x1="0" y1="36" x2="300" y2="36" stroke="#2c2c36" stroke-width="1" />
+            <line x1="0" y1="54" x2="300" y2="54" stroke="#2c2c36" stroke-width="1" />
+            <polygon points="@Area(Samples.Select(s => s.Cpu / 100.0).ToList())" fill="rgba(56,189,248,.15)" />
+            <polyline points="@Line(Samples.Select(s => s.Cpu / 100.0).ToList())" fill="none" stroke="#38bdf8" stroke-width="1.6" vector-effect="non-scaling-stroke" />
+            <polygon points="@Area(Samples.Select(s => (double)s.Ram / ramMax).ToList())" fill="rgba(34,197,94,.15)" />
+            <polyline points="@Line(Samples.Select(s => (double)s.Ram / ramMax).ToList())" fill="none" stroke="#22c55e" stroke-width="1.6" vector-effect="non-scaling-stroke" />
+        </svg>
+    }
+</div>
+
+@code {
+    [Parameter] public List<StatVm> Samples { get; set; }
+
+    private StatVm last;
+    private long ramMax = 1;
+    private const int Size = 150;
+
+    protected override void OnParametersSet()
+    {
+        last = Samples != null && Samples.Count > 0 ? Samples[Samples.Count - 1] : null;
+        // Échelle RAM : le maximum observé + 25 % (la RAM totale du PC écraserait la courbe)
+        ramMax = Samples != null && Samples.Count > 0 ? Math.Max(1, (long)(Samples.Max(s => s.Ram) * 1.25)) : 1;
+    }
+
+    private static string Point(int i, int count, double v)
+    {
+        double x = 300 - (count - 1 - i) * (300.0 / (Size - 1));
+        double y = 72 - Math.Max(0, Math.Min(1, v)) * 70;
+        return x.ToString("0.0", CultureInfo.InvariantCulture) + "," + y.ToString("0.0", CultureInfo.InvariantCulture);
+    }
+
+    private static string Line(List<double> values) =>
+        string.Join(" ", values.Select((v, i) => Point(i, values.Count, v)));
+
+    private static string Area(List<double> values)
+    {
+        if (values.Count == 0) return "";
+        string first = Point(0, values.Count, 0).Split(',')[0];
+        return first + ",72 " + Line(values) + " 300,72";
+    }
+}

@@ -1,0 +1,147 @@
+@* Tunnel playit.gg d'un serveur : proposé, jamais activé sans l'accord de l'utilisateur *@
+@implements IDisposable
+@inject TunnelService Tunnels
+@inject LocalServerHost Local
+@inject ToastService Toasts
+@inject NativeService Native
+
+@{ var t = Instance?.Settings.Tunnel; }
+@if (Instance == null) { }
+else if (t != null && t.Enabled)
+{
+    <div class="tunnel-card on">
+        <div class="tunnel-head">
+            <b>🌐 Adresse Internet (tunnel)</b>
+            <span class="dim small"><span class="dot @(Tunnels.AgentRunning ? "dot-online" : "dot-connecting")"></span> @Tunnels.AgentStatus</span>
+        </div>
+        @if (t.Address != null)
+        {
+            <div class="row selectable" @onclick="() => Copy(t.Address)">
+                <div class="main-col"><span class="mono big-address">@t.Address</span><span class="dim small">À donner à tes amis : ça marche sans ouvrir de port sur ta box.</span></div>
+                <span class="dim small">Copier</span>
+            </div>
+        }
+        else
+        {
+            <span class="dim">Tunnel en préparation : l'adresse apparaît dans quelques instants…</span>
+        }
+        <div class="btn-row">
+            <button class="btn ghost small" disabled="@busy" @onclick="Disable">Désactiver le tunnel</button>
+            @if (t.Address == null) { <button class="btn ghost small" disabled="@busy" @onclick="Refresh">Actualiser</button> }
+        </div>
+    </div>
+}
+else if (step == null)
+{
+    <div class="tunnel-card">
+        <b>🌐 Tes amis n'arrivent pas à se connecter depuis Internet ?</b>
+        <span class="dim small">Le tunnel (service gratuit playit.gg) donne au serveur une adresse qui marche <b>sans ouvrir de port sur ta box</b>.</span>
+        <div><button class="btn primary small" @onclick='() => step = "ask"'>Activer le tunnel pour ce serveur…</button></div>
+    </div>
+}
+else if (step == "ask")
+{
+    <div class="tunnel-card">
+        <b>Activer le tunnel pour « @ServerName » ?</b>
+        <ul class="tunnel-list">
+            @if (!Tunnels.Linked) { <li>Tu crées un compte gratuit sur playit.gg (ou tu te connectes), une seule fois.</li> }
+            <li>Le petit programme playit tourne en arrière-plan tant qu'un tunnel est activé, et s'arrête quand tu le désactives.</li>
+            <li>Tes amis se connectent à l'adresse donnée, en passant par les serveurs de playit.gg.</li>
+        </ul>
+        <div class="btn-row">
+            <button class="btn green small" @onclick="Start">Oui, activer</button>
+            <button class="btn ghost small" @onclick="() => step = null">Non merci</button>
+        </div>
+    </div>
+}
+else if (step == "link")
+{
+    <div class="tunnel-card">
+        <b>Lier ton compte playit.gg</b>
+        <span>Ouvre la page playit.gg, connecte-toi (ou crée un compte gratuit), puis accepte. Le launcher continue tout seul ensuite.</span>
+        @if (linkUrl != null)
+        {
+            <div><a class="btn primary small" href="@linkUrl" target="_blank" rel="noopener noreferrer">Ouvrir playit.gg ↗</a></div>
+        }
+        <span class="dim small">⏳ @(linkStatus ?? "Préparation…")</span>
+        <div><button class="btn ghost small" @onclick="CancelLink">Annuler</button></div>
+    </div>
+}
+else if (step == "creating")
+{
+    <div class="tunnel-card">
+        <b>Création du tunnel…</b>
+        <span class="dim small">⏳ @(createStatus ?? "Quelques secondes.")</span>
+    </div>
+}
+
+@code {
+    [Parameter] public string ServerName { get; set; }
+
+    private string step, linkUrl, linkStatus, createStatus;
+    private bool busy;
+
+    private Launcher_Serveur.Core.Servers.ServerInstance Instance => Local.GetInstance(ServerName);
+
+    protected override void OnInitialized()
+    {
+        Tunnels.Changed += OnChanged;
+        var t = Instance?.Settings.Tunnel;
+        if (t != null && t.Enabled && t.Address == null) { var ignored = Tunnels.RefreshAsync(); }
+    }
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+    public void Dispose() { Tunnels.Changed -= OnChanged; if (step == "link") Tunnels.CancelLink(); }
+
+    private async Task Start()
+    {
+        try
+        {
+            if (!Tunnels.Linked)
+            {
+                step = "link";
+                linkUrl = null; linkStatus = null;
+                bool ok = await Tunnels.LinkAsync(
+                    url => InvokeAsync(() => { linkUrl = url; StateHasChanged(); }),
+                    status => InvokeAsync(() => { linkStatus = status; StateHasChanged(); }));
+                if (!ok) { if (step == "link") step = null; return; }
+            }
+            step = "creating";
+            StateHasChanged();
+            string result = await Task.Run(() => Tunnels.EnableAsync(Instance, text => InvokeAsync(() => { createStatus = text; StateHasChanged(); })));
+            step = null;
+            Toasts.Success("Tunnel activé ! " + (result.Contains(" ") ? result : "Adresse : " + result));
+        }
+        catch (Exception ex)
+        {
+            step = null;
+            Toasts.Error(ex is InvalidOperationException ? ex.Message : "Tunnel impossible (Internet ?) : " + ex.Message);
+        }
+    }
+
+    private void CancelLink()
+    {
+        Tunnels.CancelLink();
+        step = null;
+    }
+
+    private async Task Disable()
+    {
+        busy = true;
+        try { await Task.Run(() => Tunnels.DisableAsync(Instance)); Toasts.Show("Tunnel désactivé."); }
+        catch (Exception ex) { Toasts.Error(ex); }
+        finally { busy = false; }
+    }
+
+    private async Task Refresh()
+    {
+        busy = true;
+        try { await Tunnels.RefreshAsync(); }
+        finally { busy = false; }
+    }
+
+    private void Copy(string text)
+    {
+        if (Native.Copy(text)) Toasts.Success("Adresse copiée : " + text);
+    }
+}

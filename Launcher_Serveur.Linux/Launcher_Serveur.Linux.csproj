@@ -1,0 +1,94 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+
+  <!--
+    Version sans écran du launcher (Linux, et version de test Windows).
+    Même moteur et même interface que le launcher Windows : les fichiers sont partagés
+    avec le projet ..\Launcher_Serveur (rien n'est copié). Pas de fenêtre, pas de WinForms :
+    l'interface s'ouvre dans un navigateur, et la commande « lsrv » pilote tout depuis le terminal.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Launcher_Serveur</RootNamespace>
+    <AssemblyName>lsrv</AssemblyName>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <Version>2.0.0</Version>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <NoWarn>$(NoWarn);SYSLIB0014;SYSLIB0057;CA1416;CS1998</NoWarn>
+    <MSBuildWarningsAsMessages>$(MSBuildWarningsAsMessages);MSB3277</MSBuildWarningsAsMessages>
+    <RequiresAspNetWebAssets>true</RequiresAspNetWebAssets>
+    <!-- Les fichiers de l'interface sont dans l'exécutable : pas de dossier wwwroot à côté -->
+    <GenerateStaticWebAssetsManifest>false</GenerateStaticWebAssetsManifest>
+    <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
+    <!-- Publication : un seul fichier, sans rien à installer (pas besoin de .NET sur la machine) -->
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <DebugType>none</DebugType>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <SatelliteResourceLanguages>fr</SatelliteResourceLanguages>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <DefaultItemExcludes>$(DefaultItemExcludes);dist\**;Packaging\**</DefaultItemExcludes>
+      <!-- Pas de .pdb / .xml des projets référencés (SDK) à côté de l'exécutable -->
+    <AllowedReferenceRelatedFileExtensions>none</AllowedReferenceRelatedFileExtensions>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="QRCoder" Version="1.6.0" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="11.0.0" />
+    <PackageReference Include="Velopack" Version="1.2.161" />
+  </ItemGroup>
+
+  <!-- SDK des extensions (projet voisin) -->
+  <ItemGroup>
+    <ProjectReference Include="..\Launcher_Serveur.Sdk\Launcher_Serveur.Sdk.csproj" />
+  </ItemGroup>
+
+  <!-- Code partagé avec le launcher Windows -->
+  <PropertyGroup>
+    <Shared>..\Launcher_Serveur\</Shared>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(Shared)Core\**\*.cs" Link="Shared\Core\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="$(Shared)Services\**\*.cs" Exclude="$(Shared)Services\NativeService.cs" Link="Shared\Services\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Content Include="$(Shared)_Imports.razor" Link="_Imports.razor" />
+    <Content Include="$(Shared)Components\**\*.razor" Link="Components\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <!-- Interface web intégrée dans l'exécutable -->
+  <ItemGroup>
+    <EmbeddedResource Include="$(Shared)wwwroot\css\**\*" LogicalName="lsrv.web.css.%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="$(Shared)wwwroot\js\**\*" LogicalName="lsrv.web.js.%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="$(Shared)Traductions\textes.tsv" LogicalName="Traductions.textes.tsv" />
+  </ItemGroup>
+  <!-- Script de Blazor (fourni par le framework) : les propriétés sont lues avant les éléments, le chemin est donc connu ici -->
+  <ItemGroup>
+    <EmbeddedResource Include="$(BlazorFrameworkStaticWebAssetRoot)\blazor.web.js" LogicalName="lsrv.web._framework.blazor.web.js" />
+  </ItemGroup>
+  <Target Name="_LsrvCheckBlazorJs" BeforeTargets="Build">
+    <Error Condition="!Exists('$(BlazorFrameworkStaticWebAssetRoot)\blazor.web.js')" Text="blazor.web.js introuvable : lance « dotnet restore »." />
+  </Target>
+
+  <ItemGroup>
+    <Using Include="Launcher_Serveur.Core.Backups" />
+    <Using Include="Launcher_Serveur.Core.Extensions" />
+    <Using Include="Launcher_Serveur.Core.Files" />
+    <Using Include="Launcher_Serveur.Core.Games" />
+    <Using Include="Launcher_Serveur.Core.Games.Minecraft" />
+    <Using Include="Launcher_Serveur.Core.Hosts" />
+    <Using Include="Launcher_Serveur.Core.Java" />
+    <Using Include="Launcher_Serveur.Core.Net" />
+    <Using Include="Launcher_Serveur.Core.Platform" />
+    <Using Include="Launcher_Serveur.Core.Remote" />
+    <Using Include="Launcher_Serveur.Core.Servers" />
+    <Using Include="Launcher_Serveur.Core.Storage" />
+    <Using Include="Launcher_Serveur.Core.Updates" />
+    <Using Include="Launcher_Serveur.Services" />
+  </ItemGroup>
+
+</Project>

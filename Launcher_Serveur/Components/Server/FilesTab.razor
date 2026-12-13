@@ -1,0 +1,383 @@
+@* Explorateur de fichiers intégré : tout se passe dans le dossier du serveur, jamais en dehors *@
+@implements IDisposable
+@inject ToastService Toasts
+@inject DialogService Dialogs
+@inject NativeService Native
+@inject IJSRuntime JS
+@inject AppState State
+
+@if (editing != null)
+{
+    <div class="stack">
+        <div class="btn-row">
+            <button class="btn ghost" @onclick="CloseEditor">← Retour aux fichiers</button>
+            <b class="mono editor-path">@editing</b>
+            <button class="btn primary" disabled="@(!dirty)" @onclick="Save">💾 Enregistrer</button>
+            <span class="small @(dirty ? "" : "dim")" style="@(dirty ? "color:var(--yellow)" : "")">@(dirty ? "● Modifié (Ctrl+S pour enregistrer)" : "Enregistré")</span>
+        </div>
+        <textarea class="input editor" spellcheck="false" @bind="text" @bind:event="oninput" @bind:after="() => dirty = true" @ref="editor"></textarea>
+        @if (folder != null && folder.ServerRunning) { <div class="notice warn">Le serveur tourne : la plupart des fichiers ne sont relus qu'au redémarrage.</div> }
+    </div>
+}
+else
+{
+    <div class="stack">
+        <div class="files-toolbar">
+            <nav class="breadcrumb">
+                <button @onclick='() => Open("")'>📁 @ServerName</button>
+                @foreach (var crumb in Crumbs())
+                {
+                    var target = crumb.Value;
+                    <span class="sep">›</span>
+                    <button @onclick="() => Open(target)">@crumb.Key</button>
+                }
+            </nav>
+            <div class="btn-row">
+                <button class="btn ghost small" disabled="@(path.Length == 0)" @onclick="Up" title="Dossier parent">⬆ Remonter</button>
+                <button class="btn ghost small" @onclick="NewFolder">＋ Dossier</button>
+                <button class="btn ghost small" @onclick="NewFile">＋ Fichier</button>
+                <label class="btn primary small upload-btn">
+                    ⤒ Importer
+                    <InputFile multiple OnChange="Upload" />
+                </label>
+                <button class="btn ghost small" @onclick="Reload" title="Actualiser">⟳</button>
+                @if (!Host.IsRemote && Details != null && Details.Folder != null)
+                {
+                    @if (Native.IsDesktop) { <button class="btn ghost small" @onclick="OpenInWindows" title="Ouvrir dans l'explorateur Windows">📂</button> }
+                }
+            </div>
+        </div>
+
+        @if (transfer != null) { <div class="notice">@transfer</div> }
+        @if (folder != null && folder.ServerRunning)
+        {
+            <div class="notice warn">Le serveur tourne : évite de modifier ou supprimer les mondes, certains fichiers peuvent être verrouillés.</div>
+        }
+
+        @if (error != null)
+        {
+            <div class="notice error">@error</div>
+        }
+        else if (folder == null)
+        {
+            <div class="dim">Chargement…</div>
+        }
+        else
+        {
+            <div class="list files">
+                @if (folder.Entries.Count == 0) { <div class="row dim">Ce dossier est vide.</div> }
+                @foreach (var e in folder.Entries)
+                {
+                    var entry = e;
+                    <div class="row file-row selectable" @onclick="() => Activate(entry)" title="@(entry.IsFolder ? "Ouvrir" : entry.Editable ? "Modifier" : "Télécharger")">
+                        <span class="file-icon">@Icon(entry)</span>
+                        <div class="main-col">
+                            <span class="file-name">@entry.Name</span>
+                            <span class="dim small">@(entry.IsFolder ? "Dossier" : Format.Bytes(entry.Size)) · @entry.Modified</span>
+                        </div>
+                        <div class="file-actions" @onclick:stopPropagation="true">
+                            @if (!entry.IsFolder && entry.Editable) { <button class="btn ghost small" title="Modifier" @onclick="() => Edit(entry)">✏️</button> }
+                            @if (!entry.IsFolder) { <button class="btn ghost small" title="Télécharger" @onclick="() => Download(entry)">⤓</button> }
+                            <button class="btn ghost small" title="Renommer" @onclick="() => Rename(entry)">Aa</button>
+                            <button class="btn ghost small" title="Supprimer" @onclick="() => Delete(entry)">🗑</button>
+                        </div>
+                    </div>
+                }
+            </div>
+            <label class="dropzone">
+                <InputFile multiple OnChange="Upload" />
+                <span>Glisse des fichiers ici pour les importer dans « @(path.Length == 0 ? ServerName : path) »</span>
+            </label>
+            @if (Host.IsRemote && Host.Role < RemoteRole.Owner)
+            {
+                <span class="dim small">Par sécurité, les fichiers qui peuvent lancer des programmes (.exe, .bat, .ps1…) ne peuvent être ajoutés ou modifiés que par le propriétaire du PC.</span>
+            }
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public IServerHost Host { get; set; }
+    [Parameter] public string ServerName { get; set; }
+    [Parameter] public DetailsVm Details { get; set; }
+
+    private const long MaxUpload = 20L * 1024 * 1024 * 1024;
+
+    private string path = "";
+    private FolderVm folder;
+    private string error;
+    private string loadedFor;
+    private string transfer;
+
+    private string editing;
+    private string text = "";
+    private bool dirty;
+    private ElementReference editor;
+    private DotNetObjectReference<FilesTab> self;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        string key = Host.Id + "/" + ServerName;
+        if (key == loadedFor) return;
+        loadedFor = key;
+        editing = null;
+        await Open("");
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (editing == null) return;
+        if (self == null) self = DotNetObjectReference.Create(this);
+        try { await JS.InvokeVoidAsync("launcher.registerSave", editor, self); } catch { }
+    }
+
+    [JSInvokable]
+    public Task SaveFromShortcut() => InvokeAsync(Save);
+
+    private IEnumerable<KeyValuePair<string, string>> Crumbs()
+    {
+        string acc = "";
+        foreach (string part in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            acc = acc.Length == 0 ? part : acc + "/" + part;
+            yield return new KeyValuePair<string, string>(part, acc);
+        }
+    }
+
+    private string Child(string name) => path.Length == 0 ? name : path + "/" + name;
+
+    private async Task Open(string target)
+    {
+        try
+        {
+            folder = await Host.FilesAsync(ServerName, target);
+            path = folder.Path ?? "";
+            error = null;
+        }
+        catch (Exception ex)
+        {
+            if (target.Length > 0) { Toasts.Error(ex); return; }
+            error = ex.Message;
+        }
+    }
+
+    private Task Reload() => Open(path);
+
+    private Task Up()
+    {
+        int i = path.LastIndexOf('/');
+        return Open(i < 0 ? "" : path.Substring(0, i));
+    }
+
+    private static string Icon(FileEntryVm e)
+    {
+        if (e.IsFolder) return "📁";
+        switch (System.IO.Path.GetExtension(e.Name).ToLowerInvariant())
+        {
+            case ".jar": return "☕";
+            case ".zip": case ".rar": case ".7z": case ".gz": case ".tar": return "🗜️";
+            case ".png": case ".jpg": case ".jpeg": case ".gif": case ".webp": case ".ico": return "🖼️";
+            case ".log": case ".txt": case ".md": return "📝";
+            case ".json": case ".yml": case ".yaml": case ".toml": case ".properties": case ".ini": case ".cfg": case ".conf": case ".xml": return "⚙️";
+            case ".exe": case ".bat": case ".cmd": case ".ps1": case ".sh": return "▶️";
+            case ".dat": case ".mca": case ".db": case ".sav": return "💾";
+            default: return "📄";
+        }
+    }
+
+    private async Task Activate(FileEntryVm e)
+    {
+        if (e.IsFolder) await Open(Child(e.Name));
+        else if (e.Editable) await Edit(e);
+        else await Download(e);
+    }
+
+    // ───────── Édition ─────────
+
+    private async Task Edit(FileEntryVm e)
+    {
+        try
+        {
+            text = await Host.ReadFileAsync(ServerName, Child(e.Name));
+            editing = Child(e.Name);
+            dirty = false;
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    private async Task Save()
+    {
+        if (editing == null || !dirty) return;
+        try
+        {
+            await Host.WriteFileAsync(ServerName, editing, text);
+            dirty = false;
+            Toasts.Success("« " + System.IO.Path.GetFileName(editing) + " » enregistré.");
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    private async Task CloseEditor()
+    {
+        if (dirty && !await Dialogs.Confirm("Modifications non enregistrées", "Quitter sans enregistrer les modifications ?", "Quitter", true)) return;
+        editing = null;
+        dirty = false;
+        await Reload();
+    }
+
+    // ───────── Création, renommage, suppression ─────────
+
+    private async Task NewFolder()
+    {
+        string name = await Dialogs.Prompt("Nouveau dossier", "Nom du dossier :", "", "Créer");
+        if (string.IsNullOrWhiteSpace(name)) return;
+        try { await Host.NewFolderAsync(ServerName, path, name.Trim()); await Reload(); }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    private async Task NewFile()
+    {
+        string name = await Dialogs.Prompt("Nouveau fichier", "Nom du fichier (ex : notes.txt, config.yml) :", "", "Créer");
+        if (string.IsNullOrWhiteSpace(name)) return;
+        try
+        {
+            string created = await Host.NewFileAsync(ServerName, path, name.Trim());
+            text = "";
+            editing = created;
+            dirty = false;
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    private async Task Rename(FileEntryVm e)
+    {
+        string name = await Dialogs.Prompt("Renommer", "Nouveau nom pour « " + e.Name + " » :", e.Name, "Renommer");
+        if (string.IsNullOrWhiteSpace(name) || name.Trim() == e.Name) return;
+        try { await Host.RenameFileAsync(ServerName, Child(e.Name), name.Trim()); await Reload(); }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    private async Task Delete(FileEntryVm e)
+    {
+        string what = e.IsFolder ? "le dossier « " + e.Name + " » et tout son contenu" : "« " + e.Name + " »";
+        if (!await Dialogs.Confirm("Supprimer", "Supprimer définitivement " + what + " ?\nCe n'est pas envoyé à la corbeille.", "Supprimer", true)) return;
+        try
+        {
+            await Host.DeleteFileAsync(ServerName, Child(e.Name));
+            Toasts.Success(e.Name + " supprimé.");
+            await Reload();
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    // ───────── Transferts ─────────
+
+    private async Task Upload(InputFileChangeEventArgs args)
+    {
+        var files = args.GetMultipleFiles(500);
+        if (files.Count == 0) return;
+        var existing = new HashSet<string>(folder?.Entries.Select(x => x.Name) ?? Enumerable.Empty<string>(), StringComparer.OrdinalIgnoreCase);
+        var clashes = files.Where(f => existing.Contains(f.Name)).Select(f => f.Name).ToList();
+        if (clashes.Count > 0 && !await Dialogs.Confirm("Remplacer ?",
+                "Ces fichiers existent déjà et seront remplacés :\n" + string.Join("\n", clashes.Take(8)) + (clashes.Count > 8 ? "\n…" : ""), "Remplacer", true))
+            return;
+        string target = path;
+        int done = 0;
+        foreach (var f in files)
+        {
+            if (f.Size > MaxUpload) { Toasts.Error(f.Name + " est trop gros (20 Go max)."); continue; }
+            try
+            {
+                using (var stream = f.OpenReadStream(MaxUpload))
+                {
+                    long size = Math.Max(1, f.Size);
+                    await Host.UploadAsync(ServerName, target.Length == 0 ? f.Name : target + "/" + f.Name, stream, f.Size, sent =>
+                    {
+                        transfer = "Envoi de « " + f.Name + " »… " + (sent * 100 / size) + " %";
+                        InvokeAsync(StateHasChanged);
+                    });
+                }
+                done++;
+            }
+            catch (Exception ex) { Toasts.Error(f.Name + " : " + ex.Message); }
+        }
+        transfer = null;
+        if (done > 0) Toasts.Success(done == 1 ? "Fichier importé." : done + " fichiers importés.");
+        if (path == target) await Reload();
+    }
+
+    private async Task Download(FileEntryVm e)
+    {
+        if (!Native.IsDesktop && !State.IsWeb && !Host.IsRemote)
+        {
+            // Version sans écran : le navigateur télécharge directement le fichier du serveur (pas de limite de taille)
+            try { await Native.DeliverAsync(new Core.Files.FileExplorer(Details.Folder).Full(Child(e.Name))); }
+            catch (Exception ex) { Toasts.Error(ex); }
+            return;
+        }
+        if (State.IsWeb) { await DownloadInBrowser(e); return; }
+        string destination = Native.SaveFile("Enregistrer « " + e.Name + " »", e.Name);
+        if (destination == null) return;
+        string temp = destination + ".telechargement";
+        try
+        {
+            using (var output = System.IO.File.Create(temp))
+            {
+                long size = Math.Max(1, e.Size);
+                await Host.DownloadAsync(ServerName, Child(e.Name), output, (got, total) =>
+                {
+                    transfer = "Téléchargement de « " + e.Name + " »… " + (got * 100 / Math.Max(1, total)) + " %";
+                    InvokeAsync(StateHasChanged);
+                });
+            }
+            if (System.IO.File.Exists(destination)) System.IO.File.Delete(destination);
+            System.IO.File.Move(temp, destination);
+            Toasts.Success("« " + e.Name + " » enregistré.");
+        }
+        catch (Exception ex)
+        {
+            try { System.IO.File.Delete(temp); } catch { }
+            Toasts.Error(ex);
+        }
+        finally { transfer = null; }
+    }
+
+    // Interface web : le fichier est transmis au navigateur, qui l'enregistre comme n'importe quel téléchargement
+    private async Task DownloadInBrowser(FileEntryVm e)
+    {
+        if (e.Size > 1024L * 1024 * 1024) { Toasts.Error("Fichier trop gros pour être téléchargé depuis le navigateur (1 Go max)."); return; }
+        string temp = System.IO.Path.GetTempFileName();
+        try
+        {
+            using (var output = System.IO.File.Create(temp))
+            {
+                await Host.DownloadAsync(ServerName, Child(e.Name), output, (got, total) =>
+                {
+                    transfer = "Préparation de « " + e.Name + " »… " + (got * 100 / Math.Max(1, total)) + " %";
+                    InvokeAsync(StateHasChanged);
+                });
+            }
+            transfer = "Envoi de « " + e.Name + " » au navigateur…";
+            StateHasChanged();
+            using (var stream = System.IO.File.OpenRead(temp))
+            using (var reference = new DotNetStreamReference(stream))
+                await JS.InvokeVoidAsync("launcher.downloadStream", e.Name, reference);
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+        finally
+        {
+            transfer = null;
+            try { System.IO.File.Delete(temp); } catch { }
+        }
+    }
+
+    private void OpenInWindows()
+    {
+        Native.OpenFolder(path.Length == 0 ? Details.Folder : System.IO.Path.Combine(Details.Folder, path.Replace('/', '\\')));
+    }
+
+    public void Dispose()
+    {
+        if (self != null) self.Dispose();
+    }
+}

@@ -1,0 +1,220 @@
+@* Export du modpack des joueurs : seulement les mods utiles côté joueur, pour Modrinth, CurseForge ou à la main *@
+@inject AppState State
+@inject NativeService Native
+@inject DialogService Dialogs
+@inject ToastService Toasts
+
+<Modal Title="@("Modpack des joueurs — " + ServerName)" Wide="true" OnClose="Close">
+    <ChildContent>
+        <p class="small">Les joueurs importent ce fichier dans leur launcher et ont directement les bons mods.
+            Les mods qui ne servent qu'au serveur restent sur le serveur.</p>
+
+        @if (plan == null)
+        {
+            <div class="dim">@(error ?? "Analyse des mods (Modrinth)…")</div>
+        }
+        else if (!plan.Supported)
+        {
+            <div class="notice">@plan.Reason</div>
+        }
+        else
+        {
+            @if (plan.Offline) { <div class="notice warn">Modrinth est injoignable : le tri n'a pu se faire qu'avec les fichiers des mods. Vérifie la liste.</div> }
+            @if (plan.Mods.Count == 0) { <div class="notice">Ce serveur n'a aucun mod dans son dossier « mods ».</div> }
+
+            @foreach (var side in new[] { "both", "optional", "unknown", "server" })
+            {
+                var group = plan.Mods.Where(m => m.Side == side).ToList();
+                if (group.Count == 0) continue;
+                <div class="pack-group pack-@side">
+                    <div class="pack-group-head">
+                        <b>@Icon(side) @ClientPack.SideLabel(side) (@group.Count)</b>
+                        <span class="dim small">@Help(side)</span>
+                    </div>
+                    @foreach (var m in group)
+                    {
+                        var mod = m;
+                        <label class="pack-row @(mod.Include ? "" : "off")">
+                            <input type="checkbox" checked="@mod.Include" disabled="@busy" @onchange="e => mod.Include = (bool)e.Value" />
+                            <span class="main-col">
+                                <b>@mod.Title</b>
+                                <span class="dim small">@mod.Reason · @Format.Bytes(mod.Size)</span>
+                            </span>
+                        </label>
+                    }
+                </div>
+            }
+
+            <div class="stack-sm">
+                <b>Format</b>
+                <div class="segmented">
+                    <button class="@(format == "mrpack" ? "active" : "")" disabled="@busy" @onclick='() => format = "mrpack"'>Modrinth (.mrpack)</button>
+                    <button class="@(format == "curseforge" ? "active" : "")" disabled="@busy" @onclick='() => format = "curseforge"'>CurseForge (.zip)</button>
+                    <button class="@(format == "zip" ? "active" : "")" disabled="@busy" @onclick='() => format = "zip"'>Dossier mods (.zip)</button>
+                </div>
+                <span class="help">@FormatHelp</span>
+            </div>
+
+            <div class="inline">
+                <label class="field-inline">Nom <input class="input" @bind="name" disabled="@busy" /></label>
+                <label class="field-inline">Version <input class="input narrow" @bind="version" disabled="@busy" /></label>
+            </div>
+            @if (string.IsNullOrEmpty(plan.LoaderVersion) || editLoader)
+            {
+                <label class="field-inline">Version de @plan.Loader
+                    <input class="input narrow" @bind="loaderVersion" placeholder="ex : 0.16.10" disabled="@busy" />
+                </label>
+                @if (string.IsNullOrEmpty(plan.LoaderVersion))
+                {
+                    <span class="help">Pas détectée : elle est écrite dans le nom du .jar du serveur ou dans la console au démarrage.</span>
+                }
+            }
+            else
+            {
+                <span class="dim small">Minecraft @plan.GameVersion · @plan.Loader @loaderVersion (détecté) · <a class="link" href="" @onclick="() => editLoader = true" @onclick:preventDefault>modifier</a></span>
+            }
+
+            <label class="check"><input type="checkbox" @bind="includeConfig" disabled="@(busy || plan.ConfigFiles == 0)" />
+                Inclure les réglages des mods (dossier config@(plan.ConfigFiles > 0 ? ", " + plan.ConfigFiles + " fichier(s)" : " vide"))</label>
+            <label class="check"><input type="checkbox" @bind="addServer" disabled="@busy" />
+                @(format == "zip" ? "Écrire l'adresse du serveur dans le mode d'emploi" : "Ajouter ce serveur à la liste « Multijoueur » des joueurs")</label>
+            @if (addServer)
+            {
+                <div class="pack-addr">
+                    <input class="input" @bind="address" placeholder="Adresse (ex : 90.12.34.56:25565 ou mon-serveur.fr)" disabled="@busy" />
+                    <input class="input narrow" @bind="label" placeholder="Nom affiché" disabled="@busy" />
+                </div>
+                <span class="help">Mets l'adresse que tes amis utilisent (IP publique, Hamachi / Radmin, playit.gg…). Bouton « 🔗 Adresse » pour les voir toutes.</span>
+            }
+
+            @if (status != null) { <div class="notice">@status</div> }
+        }
+    </ChildContent>
+    <Actions>
+        <button class="btn ghost" disabled="@busy" @onclick="Close">Annuler</button>
+        @if (plan != null && plan.Supported)
+        {
+            <button class="btn green" disabled="@(busy || IncludedCount == 0)" @onclick="Export">
+                @(busy ? "Création…" : "Créer le modpack (" + IncludedCount + " mod" + (IncludedCount > 1 ? "s" : "") + ")…")
+            </button>
+        }
+    </Actions>
+</Modal>
+
+@code {
+    [Parameter] public string ServerName { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private ClientPackPlanVm plan;
+    private string error, status;
+    private string format = "mrpack", name, version = "1.0.0", loaderVersion, address = "", label;
+    private bool includeConfig = true, addServer = true, busy, editLoader;
+
+    private int IncludedCount => plan == null ? 0 : plan.Mods.Count(m => m.Include);
+
+    private string FormatHelp
+    {
+        get
+        {
+            switch (format)
+            {
+                case "curseforge":
+                    return "S'importe dans l'appli CurseForge et Prism Launcher." +
+                           (plan.CurseForgeReady ? " Les mods sont retrouvés sur CurseForge grâce à ta clé API."
+                                                 : " Sans clé API CurseForge (Paramètres), les mods sont mis directement dans le pack : plus lourd.");
+                case "zip":
+                    return "Pour le launcher officiel : le joueur installe " + plan.Loader + " puis copie le dossier « mods » (mode d'emploi inclus).";
+                default:
+                    return "S'importe dans l'appli Modrinth, Prism Launcher, ATLauncher… Très léger : les mods sont téléchargés à l'installation.";
+            }
+        }
+    }
+
+    private static string Icon(string side) => side == "both" ? "✅" : side == "optional" ? "➕" : side == "server" ? "🖥" : "❓";
+
+    private static string Help(string side)
+    {
+        switch (side)
+        {
+            case "both": return "les joueurs en ont besoin pour se connecter";
+            case "optional": return "utiles mais pas obligatoires (le joueur peut les retirer)";
+            case "server": return "pas dans le pack : ils ne servent qu'au serveur";
+            default: return "côté inconnu : coche-les si les joueurs en ont besoin";
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        name = ServerName;
+        label = ServerName;
+        var s = State.Local?.GetInstance(ServerName);
+        if (s == null) { error = "Serveur introuvable."; return; }
+        try
+        {
+            plan = await ClientPack.AnalyzeAsync(s);
+            loaderVersion = plan.LoaderVersion;
+            includeConfig = plan.ConfigFiles > 0;
+        }
+        catch (Exception ex) { error = "Analyse impossible : " + ex.Message; return; }
+        if (plan.Supported) _ = FillAddress(plan.Port);
+    }
+
+    private async Task FillAddress(int port)
+    {
+        string suffix = port == 25565 ? "" : ":" + port;
+        // Tunnel activé : c'est l'adresse qui marche pour tout le monde
+        string tunnel = State.Local?.GetInstance(ServerName)?.Settings.Tunnel is TunnelSettings t && t.Enabled ? t.Address : null;
+        if (tunnel != null) { address = tunnel; await InvokeAsync(StateHasChanged); return; }
+        address = Network.GetLocalIp() + suffix;
+        string pub = null;
+        try { pub = await Network.GetPublicIpAsync(); } catch { }
+        if (pub != null) address = pub + suffix;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private Task Close() => busy ? Task.CompletedTask : OnClose.InvokeAsync();
+
+    private async Task Export()
+    {
+        var s = State.Local?.GetInstance(ServerName);
+        if (s == null) return;
+        if (addServer && string.IsNullOrWhiteSpace(address)) { Toasts.Error("Indique l'adresse du serveur, ou décoche la case."); return; }
+        string ext = format == "mrpack" ? ".mrpack" : ".zip";
+        string suggested = (string.IsNullOrWhiteSpace(name) ? ServerName : name.Trim()) + " " + (version ?? "").Trim() + (format == "curseforge" ? " (CurseForge)" : format == "zip" ? " (mods)" : "") + ext;
+        foreach (char c in System.IO.Path.GetInvalidFileNameChars()) suggested = suggested.Replace(c, '_');
+        string path = Native.SaveFile("Enregistrer le modpack", suggested);
+        if (path == null) return;
+        busy = true;
+        status = "Préparation…";
+        try
+        {
+            var req = new ClientPackRequest
+            {
+                Format = format,
+                Name = name,
+                Version = version,
+                LoaderVersion = loaderVersion,
+                Files = plan.Mods.Where(m => m.Include).Select(m => m.FileName).ToList(),
+                OptionalFiles = plan.Mods.Where(m => m.Include && m.Side == "optional").Select(m => m.FileName).ToList(),
+                IncludeConfig = includeConfig,
+                ServerAddress = addServer ? address : null,
+                ServerLabel = label,
+            };
+            string result = await ClientPack.ExportAsync(s, req, path, t => { status = t; InvokeAsync(StateHasChanged); });
+            busy = false;
+            status = null;
+            await OnClose.InvokeAsync();
+            string how = format == "zip" ? "Envoie ce zip à tes amis : le mode d'emploi est dedans (LISEZ-MOI.txt)."
+                       : "Envoie ce fichier à tes amis : ils l'importent dans " + (format == "mrpack" ? "l'appli Modrinth ou Prism Launcher" : "l'appli CurseForge ou Prism Launcher") + (addServer ? ", et le serveur apparaît dans leur liste Multijoueur." : ".");
+            if (!Native.IsDesktop)
+            {
+                await Native.DeliverAsync(path);
+                await Dialogs.Alert("Modpack créé", result + "\n\nLe téléchargement a commencé dans ton navigateur.\n" + how);
+            }
+            else if (await Dialogs.Confirm("Modpack créé", result + "\n\n" + how, "Ouvrir le dossier"))
+                Native.OpenFolder(System.IO.Path.GetDirectoryName(path));
+        }
+        catch (Exception ex) { status = null; Toasts.Error(ex); }
+        finally { busy = false; }
+    }
+}

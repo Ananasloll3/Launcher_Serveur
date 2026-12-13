@@ -1,0 +1,236 @@
+@using Launcher_Serveur.Core.Games.Minecraft
+@implements IDisposable
+@inject ToastService Toasts
+@inject DialogService Dialogs
+
+<div class="card stack">
+    <div class="card-title-row">
+        <h3>🧭 Prégénération du monde</h3>
+        @if (vm != null && vm.Supported && vm.Installed) { <span class="badge @BadgeClass">@StatusLabel</span> }
+    </div>
+    <span class="dim small">Génère les chunks à l'avance, quand personne ne joue : les joueurs n'ont plus de lag en explorant de nouvelles zones.</span>
+
+    @if (vm == null) { <div class="dim">Chargement…</div> }
+    else if (!vm.Supported) { <div class="notice">@vm.Reason</div> }
+    else if (!vm.Installed)
+    {
+        <div class="notice">La prégénération utilise Chunky, un plugin gratuit et très utilisé. Il est installé en un clic depuis Modrinth.</div>
+        <div class="btn-row">
+            <button class="btn primary" disabled="@busy" @onclick="Install">@(busy ? "Installation…" : "Installer Chunky")</button>
+        </div>
+    }
+    else
+    {
+        @if (vm.NeedsRestart) { <div class="notice warn">Chunky est installé : redémarre le serveur pour qu'il soit chargé.</div> }
+        @if (!string.IsNullOrEmpty(vm.Settings.Error)) { <div class="notice error">@vm.Settings.Error</div> }
+
+        @if (Active)
+        {
+            <div class="progress"><div style="width:@(Pct.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture))%"></div></div>
+            <div class="pregen-stats">
+                <b>@PercentText</b>
+                <span>@ProcessedText</span>
+                @if (vm.Status == "running" && !string.IsNullOrEmpty(vm.Eta)) { <span class="dim">@EtaText</span> }
+                @if (vm.Status == "running" && vm.Rate > 0) { <span class="dim">@RateText</span> }
+            </div>
+            <span class="dim small">@StatusHelp</span>
+            <label class="check"><input type="checkbox" checked="@vm.Settings.OnlyWhenEmpty" @onchange="ToggleEmpty" /> Seulement quand personne ne joue</label>
+            <div class="btn-row">
+                @if (vm.Settings.PausedByUser)
+                {
+                    <button class="btn primary" disabled="@busy" @onclick='() => Act("resume")'>▶ Reprendre</button>
+                }
+                else
+                {
+                    <button class="btn" disabled="@busy" @onclick='() => Act("pause")'>⏸ Mettre en pause</button>
+                }
+                <button class="btn red" disabled="@busy" @onclick="Cancel">Arrêter</button>
+            </div>
+        }
+        else
+        {
+            @if (vm.Status == "done") { <div class="notice">@DoneText</div> }
+
+            <div class="form-grid">
+                <div class="field">
+                    <label>Dimension</label>
+                    <select class="input" @bind="dimension">
+                        @foreach (var d in vm.Dimensions) { <option value="@d">@DimLabel(d)</option> }
+                    </select>
+                </div>
+                <div class="field">
+                    <label>Rayon autour du centre</label>
+                    <div class="inline"><input class="input narrow" type="number" min="16" max="@PregenManager.MaxRadius" step="100" @bind="radius" /> <span class="dim">blocs</span></div>
+                    <div class="pregen-presets">
+                        @foreach (int r in new[] { 1000, 2500, 5000, 10000 })
+                        {
+                            int rr = r;
+                            <button class="btn ghost small @(radius == rr ? "active" : "")" @onclick="() => radius = rr">@Format.Count(rr)</button>
+                        }
+                    </div>
+                </div>
+            </div>
+
+            <div class="segmented">
+                <button class="@(useSpawn ? "active" : "")" @onclick="() => useSpawn = true">Autour du spawn</button>
+                <button class="@(useSpawn ? "" : "active")" @onclick="() => useSpawn = false">Autour d'un point</button>
+            </div>
+            @if (!useSpawn)
+            {
+                <div class="inline">
+                    <span>Centre X</span><input class="input narrow" type="number" @bind="cx" />
+                    <span>Z</span><input class="input narrow" type="number" @bind="cz" />
+                </div>
+            }
+
+            <label class="check"><input type="checkbox" @bind="onlyEmpty" /> Seulement quand personne ne joue (pause dès qu'un joueur arrive)</label>
+            <span class="dim small">@EstimateText</span>
+
+            <div class="btn-row">
+                <span class="dim small grow">@(vm.ServerRunning ? "" : "Le serveur est arrêté : la prégénération démarrera dès qu'il sera en ligne.")</span>
+                <button class="btn primary" disabled="@(busy || radius < 16 || radius > PregenManager.MaxRadius)" @onclick="Start">🧭 Lancer la prégénération</button>
+            </div>
+        }
+    }
+</div>
+
+@code {
+    [Parameter] public IServerHost Host { get; set; }
+    [Parameter] public string ServerName { get; set; }
+
+    private PregenVm vm;
+    private bool busy;
+    private string dimension = "overworld";
+    private int radius = 2500, cx, cz;
+    private bool useSpawn = true, onlyEmpty = true;
+    private System.Threading.Timer timer;
+    private bool loaded;
+
+    private bool Active => vm.Settings.Active;
+    private double Pct => vm.Settings.PendingStart ? 0 : vm.Settings.Percent;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await Load();
+        timer = new System.Threading.Timer(_ => InvokeAsync(async () => { if (vm != null && vm.Settings.Active) { await Load(); StateHasChanged(); } }), null, 3000, 3000);
+    }
+
+    private async Task Load()
+    {
+        try
+        {
+            vm = await Host.PregenStatusAsync(ServerName);
+            if (!loaded)
+            {
+                loaded = true;
+                var p = vm.Settings;
+                dimension = vm.Dimensions.Contains(p.Dimension) ? p.Dimension : "overworld";
+                if (p.Radius >= 16) radius = p.Radius;
+                cx = p.CenterX;
+                cz = p.CenterZ;
+                useSpawn = p.UseSpawn;
+                onlyEmpty = p.OnlyWhenEmpty;
+            }
+        }
+        catch (Exception ex) { if (vm == null) { Toasts.Error(ex); vm = new PregenVm { Reason = ex.Message, Settings = new PregenSettings() }; } }
+    }
+
+    public void Dispose() { timer?.Dispose(); }
+
+    private async Task Install()
+    {
+        busy = true;
+        try { Toasts.Success(await Host.PregenAsync(ServerName, "install")); }
+        catch (Exception ex) { Toasts.Error(ex); }
+        busy = false;
+        await Load();
+    }
+
+    private async Task Start()
+    {
+        busy = true;
+        try
+        {
+            var r = new PregenRequestVm { Dimension = dimension, Radius = radius, CenterX = cx, CenterZ = cz, UseSpawn = useSpawn, OnlyWhenEmpty = onlyEmpty };
+            Toasts.Success(await Host.PregenAsync(ServerName, "start", r));
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+        busy = false;
+        await Load();
+    }
+
+    private async Task Act(string action)
+    {
+        busy = true;
+        try { Toasts.Success(await Host.PregenAsync(ServerName, action)); }
+        catch (Exception ex) { Toasts.Error(ex); }
+        busy = false;
+        await Load();
+    }
+
+    private async Task Cancel()
+    {
+        if (!await Dialogs.Confirm("Arrêter la prégénération ?", "Les chunks déjà générés sont gardés. Pour continuer plus tard, il faudra relancer une prégénération.", "Arrêter", true)) return;
+        await Act("cancel");
+    }
+
+    private async Task ToggleEmpty(ChangeEventArgs e)
+    {
+        bool on = e.Value is bool b && b;
+        try { await Host.PregenAsync(ServerName, on ? "empty-on" : "empty-off"); }
+        catch (Exception ex) { Toasts.Error(ex); }
+        await Load();
+    }
+
+    private static string DimLabel(string d) => d == "nether" ? "Nether" : d == "end" ? "End" : "Monde normal";
+
+    private string StatusLabel => vm.Status switch
+    {
+        "running" => "En cours",
+        "waiting-empty" => "En attente",
+        "waiting-start" => "Prête à démarrer",
+        "paused" => "En pause",
+        "stopped" => "Serveur arrêté",
+        "done" => "Terminée",
+        _ => "Pas lancée",
+    };
+
+    private string BadgeClass => vm.Status switch
+    {
+        "running" => "st-Running",
+        "waiting-empty" or "waiting-start" or "stopped" => "st-Starting",
+        "paused" => "st-Stopping",
+        "done" => "st-Updating",
+        _ => "",
+    };
+
+    private string StatusHelp => vm.Status switch
+    {
+        "running" => "Le serveur génère les chunks en arrière-plan.",
+        "waiting-empty" => vm.Players == 1 ? "En pause : 1 joueur est connecté. Elle reprendra quand le serveur sera vide." : "En pause : " + vm.Players + " joueurs sont connectés. Elle reprendra quand le serveur sera vide.",
+        "waiting-start" => "Elle démarrera dès que le serveur sera en ligne.",
+        "paused" => "Mise en pause à la main.",
+        "stopped" => "Le serveur est arrêté : elle reprendra là où elle s'est arrêtée au prochain démarrage.",
+        _ => "",
+    };
+
+    private string PercentText => Pct.ToString("0.0") + " %";
+    private string ProcessedText => Format.Count(vm.Settings.Processed) + " chunks sur " + Format.Count(vm.TotalChunks);
+    private string EtaText => "Temps restant : " + vm.Eta;
+    private string RateText => vm.Rate.ToString("0.#") + " chunks/s";
+    private string DoneText => vm.Settings.FinishedAt.HasValue
+        ? "Dernière prégénération terminée le " + vm.Settings.FinishedAt.Value.ToString("g") + " : " + Format.Count(vm.Settings.Processed) + " chunks générés."
+        : "Dernière prégénération terminée : " + Format.Count(vm.Settings.Processed) + " chunks générés.";
+
+    private string EstimateText
+    {
+        get
+        {
+            long side = (2L * Math.Max(radius, 0) + 15) / 16;
+            long chunks = side * side;
+            double mb = chunks * 10.0 / 1024;
+            string size = mb >= 1024 ? (mb / 1024).ToString("0.#") + " Go" : Math.Max(1, (int)mb) + " Mo";
+            return "Environ " + Format.Count(chunks) + " chunks à générer (zone de " + Format.Count(radius * 2) + " × " + Format.Count(radius * 2) + " blocs), soit à peu près " + size + " sur le disque.";
+        }
+    }
+}

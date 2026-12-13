@@ -1,0 +1,285 @@
+@implements IDisposable
+@inject AppSettings App
+@inject AppState State
+@inject ToastService Toasts
+@inject DialogService Dialogs
+@inject IServiceProvider Services
+
+<div class="page-wrap">
+    <PageHeader Icon="🌐" Title="Autres machines"
+                Description="Les serveurs d'un ami, ou tes propres machines (un serveur Linux avec lsrv par exemple) : leurs serveurs apparaissent dans la barre de gauche et le tableau de bord.">
+        <button class="btn green" @onclick="NewConnection">＋ Ajouter avec un code</button>
+    </PageHeader>
+
+    @if (form != null)
+    {
+        <div class="card stack">
+            <h3>@(editing == null ? "➕ Ajouter une machine" : "✏ Modifier « " + editing.Name + " »")</h3>
+            <div class="field">
+                <label>Code d'invitation (commence par @InviteCode.Prefix)</label>
+                <textarea class="input" rows="3" @bind="form.Code" @bind:event="oninput" @bind:after="Decode"></textarea>
+                @if (decoded != null)
+                {
+                    <span class="notice">✓ Invitation de « @decoded.HostName » pour @decoded.UserName (port @decoded.Port).
+Adresses : @(decoded.Addresses.Count == 0 ? "aucune" : string.Join(", ", decoded.Addresses.Select(a => a.Method + " " + a.Host)))</span>
+                }
+                else if (!string.IsNullOrWhiteSpace(form.Code)) { <span class="notice error">@decodeError</span> }
+            </div>
+            <div class="form-grid">
+                <div class="field">
+                    <label>Nom</label>
+                    <input class="input" @bind="form.Name" />
+                </div>
+                <div class="field">
+                    <label>Méthode de connexion</label>
+                    <select class="input" @bind="form.PreferredMethod">
+                        @foreach (var m in ConnectionMethods.All) { <option value="@m">@m</option> }
+                    </select>
+                </div>
+                <div class="field">
+                    <label>Adresse en plus (facultatif)</label>
+                    <input class="input" @bind="form.ExtraAddress" placeholder="ip:port, domaine ou tunnel playit.gg" />
+                </div>
+            </div>
+            <div class="notice">
+                « Automatique » essaie toutes les adresses du code : réseau local, Hamachi, Radmin VPN, ZeroTier, Tailscale, Internet…
+                • Hamachi / Radmin / ZeroTier / Tailscale : vous devez être dans le même réseau virtuel.
+                • Direct (Internet) : ton ami doit ouvrir le port sur sa box.
+                • « Adresse en plus » : si son IP a changé, ou pour un tunnel (playit.gg, ngrok…).
+            </div>
+            <div class="btn-row stretch">
+                <button class="btn green" disabled="@(decoded == null)" @onclick="SaveForm">@(editing == null ? "Enregistrer et se connecter" : "Enregistrer")</button>
+                <button class="btn ghost" @onclick="() => { form = null; editing = null; }">Annuler</button>
+            </div>
+        </div>
+    }
+
+    @if (App.SavedConnections.Count == 0 && form == null)
+    {
+        <div class="card empty-state">
+            <div class="big">🖥</div>
+            <b>Aucune autre machine pour l'instant</b>
+            <span class="dim">Il faut un code d'invitation, créé sur l'autre machine : Partager mes serveurs → Inviter quelqu'un (sur Linux : « lsrv invite »).</span>
+            <button class="btn green" @onclick="NewConnection">＋ Ajouter avec un code</button>
+        </div>
+    }
+
+    @foreach (var group in Groups())
+    {
+        @if (group.Value.Count == 0) { continue; }
+        <h3 class="group-title">@group.Key</h3>
+        <div class="machine-grid">
+            @foreach (var c in group.Value)
+            {
+                var conn = c;
+                var host = State.FindRemote(c.Id);
+                bool connecting = connectingId == c.Id;
+                bool online = host != null && host.Connected;
+                <div class="card machine-card @(online ? "online" : "")">
+                    <div class="machine-top">
+                        <span class="dot @(online ? "on" : host != null ? "wait" : "off")"></span>
+                        <b class="grow ellipsis" translate="no">@c.Name</b>
+                        @if (online) { <span class="badge role">@Roles.Label(host.Role)</span> }
+                        else if (!string.IsNullOrEmpty(c.LastRole)) { <span class="badge">@Roles.Label(Roles.Parse(c.LastRole))</span> }
+                    </div>
+                    <div class="machine-info">
+                        @if (online)
+                        {
+                            <span>@ServersText(host)</span>
+                            <span class="dim small">@("via " + host.ConnectionInfo)</span>
+                        }
+                        else if (connecting) { <span style="color:var(--cyan)">@connectStatus</span> }
+                        else if (host != null && !string.IsNullOrEmpty(host.Status)) { <span style="color:var(--orange)">@host.Status</span> }
+                        else { <span class="dim">Déconnectée</span> }
+                        @if (!online) { <span class="dim small">@LastText(c)</span> }
+                    </div>
+                    @if (Connections != null)
+                    {
+                        <label class="switch small" title="Se connecte au démarrage du launcher et se reconnecte tout seul si la connexion est perdue">
+                            <input type="checkbox" checked="@c.KeepConnected" @onchange="e => Connections.SetKeep(conn, (bool)e.Value)" />
+                            <span>Garder connecté</span>
+                        </label>
+                    }
+                    <div class="btn-row machine-actions">
+                        @if (online)
+                        {
+                            <button class="btn primary small" @onclick="() => Open(host)">Ouvrir</button>
+                            <button class="btn ghost small" @onclick="() => Disconnect(host)">Se déconnecter</button>
+                        }
+                        else
+                        {
+                            <button class="btn primary small" disabled="@(connectingId != null)" @onclick="() => Connect(conn)">@(connecting ? "Connexion…" : "Se connecter")</button>
+                        }
+                        <span class="grow"></span>
+                        <button class="btn ghost small" title="Modifier" @onclick="() => Edit(conn)">✏</button>
+                        <button class="btn ghost small danger-text" title="Supprimer" @onclick="() => Delete(conn)">🗑</button>
+                    </div>
+                </div>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    private SavedConnection form;
+    private SavedConnection editing;
+    private InviteCode decoded;
+    private string decodeError;
+    private string connectingId;
+    private string connectStatus;
+
+    private void NewConnection()
+    {
+        editing = null;
+        form = new SavedConnection();
+        decoded = null;
+    }
+
+    private void Edit(SavedConnection c)
+    {
+        editing = c;
+        form = new SavedConnection { Name = c.Name, Code = c.Code, PreferredMethod = c.PreferredMethod, ExtraAddress = c.ExtraAddress };
+        Decode();
+    }
+
+    private void Decode()
+    {
+        try
+        {
+            decoded = InviteCode.Decode(form.Code);
+            decodeError = null;
+            if (string.IsNullOrWhiteSpace(form.Name)) form.Name = decoded.HostName;
+        }
+        catch (Exception ex)
+        {
+            decoded = null;
+            decodeError = ex.Message;
+        }
+    }
+
+    private async Task SaveForm()
+    {
+        if (decoded == null) return;
+        string code = new string((form.Code ?? "").Where(ch => !char.IsWhiteSpace(ch)).ToArray());
+        var target = editing ?? new SavedConnection();
+        target.Code = code;
+        target.Name = string.IsNullOrWhiteSpace(form.Name) ? decoded.HostName : form.Name.Trim();
+        target.PreferredMethod = form.PreferredMethod ?? ConnectionMethods.Auto;
+        target.ExtraAddress = (form.ExtraAddress ?? "").Trim();
+        bool isNew = editing == null;
+        if (isNew) App.SavedConnections.Add(target);
+        App.Save();
+        form = null;
+        editing = null;
+        if (isNew) await Connect(target);
+    }
+
+    private async Task Delete(SavedConnection c)
+    {
+        if (!await Dialogs.Confirm("Supprimer", "Supprimer « " + c.Name + " » de ta liste ?", "Supprimer", true)) return;
+        var host = State.FindRemote(c.Id);
+        if (Connections != null) Connections.Forget(c);
+        else if (host != null) State.RemoveHost(host);
+        App.SavedConnections.Remove(c);
+        App.Save();
+    }
+
+    private void Open(RemoteServerHost host)
+    {
+        var first = host.Servers.FirstOrDefault();
+        if (first != null) State.SelectServer(host, first.Name);
+        else Toasts.Show("Aucun serveur partagé avec toi.");
+    }
+
+    private System.Threading.Timer refresh;
+
+    protected override void OnInitialized()
+    {
+        // L'état des connexions (reconnexion…) change tout seul : on rafraîchit la page régulièrement
+        refresh = new System.Threading.Timer(_ => InvokeAsync(StateHasChanged), null, 2000, 2000);
+    }
+
+    public void Dispose() { refresh?.Dispose(); }
+
+    /// <summary>Tes machines (gardées connectées) d'abord, puis les serveurs d'amis.</summary>
+    private List<KeyValuePair<string, List<SavedConnection>>> Groups()
+    {
+        var all = App.SavedConnections.ToList();
+        return new List<KeyValuePair<string, List<SavedConnection>>>
+        {
+            new KeyValuePair<string, List<SavedConnection>>("Gardées connectées", all.Where(c => c.KeepConnected).ToList()),
+            new KeyValuePair<string, List<SavedConnection>>("Les autres", all.Where(c => !c.KeepConnected).ToList()),
+        };
+    }
+
+    private static string ServersText(RemoteServerHost h)
+    {
+        int total = h.Servers.Count, running = h.Servers.Count(x => x.Alive);
+        if (total == 0) return "Aucun serveur partagé avec toi";
+        return running + " / " + total + " serveurs en marche";
+    }
+
+    private static string LastText(SavedConnection c)
+    {
+        return c.LastConnected.HasValue ? "Dernière connexion : " + c.LastConnected.Value.ToString("dd/MM/yyyy HH:mm") : "Jamais connectée";
+    }
+
+    private ConnectionManager Connections => Services.GetService(typeof(ConnectionManager)) as ConnectionManager;
+
+    private void Disconnect(RemoteServerHost host)
+    {
+        if (Connections != null) Connections.Disconnect(host);
+        else State.RemoveHost(host);
+    }
+
+    private async Task Connect(SavedConnection c)
+    {
+        if (Connections != null)
+        {
+            connectingId = c.Id;
+            connectStatus = "Connexion…";
+            try
+            {
+                var host = await Connections.ConnectAsync(c, msg => InvokeAsync(() => { connectStatus = msg; StateHasChanged(); }));
+                Toasts.Success("Connecté à « " + host.Title + " » (" + Roles.Label(host.Role) + ").");
+                Open(host);
+            }
+            catch (Exception ex) { await Dialogs.Alert("Connexion impossible", ex.Message); }
+            finally { connectingId = null; }
+            return;
+        }
+        InviteCode invite;
+        try { invite = InviteCode.Decode(c.Code); }
+        catch (Exception ex) { Toasts.Error(ex); return; }
+
+        connectingId = c.Id;
+        connectStatus = "Connexion…";
+        var client = new RemoteClient(invite);
+        try
+        {
+            await client.ConnectAsync(c.PreferredMethod, c.ExtraAddress, msg => InvokeAsync(() => { connectStatus = msg; StateHasChanged(); }));
+            var host = new RemoteServerHost(client, c);
+            await host.RefreshAsync();
+            host.Disconnected += () => InvokeAsync(() =>
+            {
+                Toasts.Show("Connexion perdue avec « " + c.Name + " ».", "warning");
+                State.RemoveHost(host);
+            });
+            c.LastConnected = DateTime.Now;
+            c.LastRole = client.Role.ToString();
+            App.Save();
+            State.AddHost(host);
+            Toasts.Success("Connecté à « " + host.Title + " » (" + Roles.Label(client.Role) + ").");
+            Open(host);
+        }
+        catch (Exception ex)
+        {
+            client.Dispose();
+            await Dialogs.Alert("Connexion impossible", ex.Message);
+        }
+        finally
+        {
+            connectingId = null;
+        }
+    }
+}

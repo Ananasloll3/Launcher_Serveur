@@ -1,0 +1,24 @@
+@* Fenêtre modale générique *@
+<div class="modal-backdrop" @onclick="BackdropClick">
+    <div class="modal @(Wide ? "wide" : "")" @onclick:stopPropagation="true">
+        @if (!string.IsNullOrEmpty(Title))
+        {
+            <h2>@Title</h2>
+        }
+        @ChildContent
+        @if (Actions != null)
+        {
+            <div class="actions">@Actions</div>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter] public string Title { get; set; }
+    [Parameter] public bool Wide { get; set; }
+    [Parameter] public RenderFragment ChildContent { get; set; }
+    [Parameter] public RenderFragment Actions { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private Task BackdropClick() => OnClose.HasDelegate ? OnClose.InvokeAsync() : Task.CompletedTask;
+}

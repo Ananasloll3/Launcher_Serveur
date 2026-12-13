@@ -1,0 +1,129 @@
+@* Cloche des alertes (barre du haut) : toutes les alertes, de ce PC et des PC d'amis *@
+@implements IDisposable
+@inject AppState State
+@inject ToastService Toasts
+
+<div class="dropdown">
+    <button class="btn ghost small bell @(unread > 0 ? "has-unread" : "")" title="Alertes" @onclick="Toggle">
+        🔔@if (unread > 0) { <span class="bell-count">@(unread > 9 ? "9+" : unread.ToString())</span> }
+    </button>
+    @if (open)
+    {
+        <div class="dropdown-backdrop" @onclick="() => open = false"></div>
+        <div class="dropdown-menu alerts-panel">
+            <div class="alerts-head">
+                <b>Alertes</b>
+                @if (items.Count > 0) { <button class="btn ghost small" @onclick="ClearAll">Tout effacer</button> }
+            </div>
+            @if (items.Count == 0)
+            {
+                <div class="alerts-empty dim">
+                    ✓ Aucune alerte.<br />
+                    <span class="small">Tu seras prévenu ici si la mémoire ou le disque saturent, si un serveur rame ou crashe.</span>
+                </div>
+            }
+            <div class="alerts-list">
+                @foreach (var a in items)
+                {
+                    var alert = a;
+                    <button class="alert-item @alert.Vm.Level" @onclick="() => OpenAlert(alert)">
+                        <span class="alert-icon">@(alert.Vm.Level == "critical" ? "⛔" : "⚠️")</span>
+                        <span class="grow">
+                            <span class="alert-title">@alert.Vm.Title@(alert.Vm.Server != null ? " · " + alert.Vm.Server : "")</span>
+                            <span class="alert-msg">@alert.Vm.Message</span>
+                            <span class="dim small">@alert.Vm.Time@(alert.Host.IsRemote ? " · 🌐 " + alert.Host.Title : "")</span>
+                        </span>
+                    </button>
+                }
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    private class Item
+    {
+        public IServerHost Host;
+        public AlertVm Vm;
+    }
+
+    private readonly List<Item> items = new List<Item>();
+    private readonly HashSet<IServerHost> hooked = new HashSet<IServerHost>();
+    private readonly Dictionary<IServerHost, Action<AlertVm>> handlers = new Dictionary<IServerHost, Action<AlertVm>>();
+    private bool open;
+    private int unread;
+
+    protected override async Task OnInitializedAsync()
+    {
+        State.Changed += OnStateChanged;
+        await HookHosts();
+    }
+
+    private void OnStateChanged() => InvokeAsync(HookHosts);
+
+    private async Task HookHosts()
+    {
+        foreach (var h in State.Hosts)
+        {
+            if (hooked.Contains(h)) continue;
+            hooked.Add(h);
+            var host = h;
+            Action<AlertVm> handler = a => InvokeAsync(() => Add(host, a, true));
+            handlers[h] = handler;
+            h.Alert += handler;
+            try
+            {
+                foreach (var a in (await h.AlertsAsync()).AsEnumerable().Reverse()) Add(h, a, false);
+            }
+            catch { }
+        }
+        // PC d'amis déconnectés : on oublie leurs alertes
+        foreach (var gone in hooked.Where(h => !State.Hosts.Contains(h)).ToList())
+        {
+            gone.Alert -= handlers[gone];
+            handlers.Remove(gone);
+            hooked.Remove(gone);
+            items.RemoveAll(i => i.Host == gone);
+        }
+        StateHasChanged();
+    }
+
+    private void Add(IServerHost host, AlertVm a, bool live)
+    {
+        if (a == null || items.Any(i => i.Host == host && i.Vm.Id == a.Id)) return;
+        items.Insert(0, new Item { Host = host, Vm = a });
+        if (items.Count > 100) items.RemoveRange(100, items.Count - 100);
+        if (live)
+        {
+            unread++;
+            Toasts.Show((a.Level == "critical" ? "⛔ " : "⚠️ ") + a.Title + (a.Server != null ? " — " + a.Server : "") + (host.IsRemote ? " (" + host.Title + ")" : ""),
+                a.Level == "critical" ? "error" : "warning", 8);
+        }
+        StateHasChanged();
+    }
+
+    private void Toggle()
+    {
+        open = !open;
+        if (open) unread = 0;
+    }
+
+    private void ClearAll()
+    {
+        items.Clear();
+        if (!State.IsWeb) State.Local?.Alerts?.Clear();
+        unread = 0;
+    }
+
+    private void OpenAlert(Item a)
+    {
+        open = false;
+        if (a.Vm.Server != null && a.Host.Servers.Any(s => s.Name == a.Vm.Server)) State.SelectServer(a.Host, a.Vm.Server);
+    }
+
+    public void Dispose()
+    {
+        State.Changed -= OnStateChanged;
+        foreach (var kv in handlers) kv.Key.Alert -= kv.Value;
+    }
+}

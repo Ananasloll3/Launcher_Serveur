@@ -1,0 +1,329 @@
+@* Bot Discord facultatif : création guidée, ajout au serveur Discord, rôles *@
+@using Launcher_Serveur.Core.Discord
+@inject AppSettings App
+@inject DiscordBot Bot
+@inject LocalServerHost Local
+@inject ToastService Toasts
+@inject DialogService Dialogs
+@implements IDisposable
+
+<div class="card stack">
+    <div class="card-title-row">
+        <h3>🤖 Bot Discord <span class="dim small">(facultatif)</span></h3>
+        @if (Configured)
+        {
+            <label class="switch">
+                <input type="checkbox" checked="@App.DiscordBotEnabled" @onchange="e => SetEnabled((bool)e.Value)" />
+                <span>@(App.DiscordBotEnabled ? "Activé" : "Désactivé")</span>
+            </label>
+        }
+    </div>
+
+    @if (!Configured)
+    {
+        <span class="help">Tes amis peuvent taper <b>/statut</b>, <b>/joueurs</b>, <b>/ip</b>, <b>/demarrer</b>… directement dans ton serveur Discord.
+            Chacun n'a que les droits que tu lui donnes. Rien à ouvrir sur ta box. Il faut 2 minutes pour le créer.</span>
+        <div class="btn-row"><button class="btn primary" @onclick="OpenWizard">Créer le bot Discord</button></div>
+    }
+    else
+    {
+        <div class="bot-status">
+            <span class="dot dot-@Bot.Status"></span>
+            <span>@Bot.StatusText</span>
+        </div>
+        @if (Bot.Status == "online")
+        {
+            var guilds = Bot.Guilds;
+            <span class="dim small">
+                @if (guilds.Count == 0) { <span>Le bot n'est encore sur aucun serveur Discord : clique sur « Ajouter à un serveur Discord ».</span> }
+            </span>
+            @if (guilds.Count > 0)
+            {
+                <div class="stack-sm">
+                    <span class="dim small">Serveurs Discord où le bot répond :</span>
+                    @foreach (var g in guilds)
+                    {
+                        var guild = g;
+                        <label class="check"><input type="checkbox" checked="@guild.Allowed" @onchange="e => Bot.SetGuildAllowed(guild.Id, e.Value is bool b && b)" /> @guild.Name</label>
+                    }
+                    @if (guilds.Any(x => !x.Allowed))
+                    {
+                        <span class="help">Le bot ignore les serveurs Discord non cochés. N'en coche un que si c'est le tien ou celui de tes proches :
+                            n'importe qui peut ajouter ton bot à son propre serveur Discord, et ses admins auraient alors les droits que tu donnes aux « Admins du serveur Discord ».</span>
+                    }
+                </div>
+            }
+        }
+        <div class="field">
+            <label>Adresse donnée par /ip</label>
+            <div class="inline">
+                <input class="input grow" @bind="address" @bind:after="SaveAddress" placeholder="ex : mon-serveur.fr ou 90.12.34.56 (vide = /ip ne donne rien)" />
+                <button class="btn ghost" @onclick="UsePublicIp">Mon IP publique</button>
+            </div>
+            <span class="help">Le port de chaque serveur est ajouté tout seul.</span>
+        </div>
+        <div class="btn-row">
+            @if (Bot.ApplicationId != null || App.DiscordBotApplicationId != null)
+            {
+                <a class="btn ghost" href="@DiscordBot.InviteUrl(Bot.ApplicationId ?? App.DiscordBotApplicationId)" target="_blank" rel="noopener noreferrer">➕ Ajouter à un serveur Discord</a>
+            }
+            <button class="btn ghost" @onclick="OpenRules">👥 Qui peut faire quoi</button>
+            <button class="btn ghost" @onclick="OpenWizard">Changer le jeton</button>
+            <button class="btn ghost danger-text" @onclick="Remove">Retirer le bot</button>
+        </div>
+    }
+</div>
+
+@if (wizard)
+{
+    <Modal Title="Créer le bot Discord" Wide="true" OnClose="CloseWizard">
+        <ChildContent>
+            <div class="wizard-step @(step == 1 ? "current" : step > 1 ? "done" : "")">
+                <b>1. Crée l'application</b>
+                <span>Ouvre le <a class="link" href="https://discord.com/developers/applications" target="_blank" rel="noopener noreferrer">portail Discord des développeurs ↗</a>,
+                    clique sur <b>New Application</b>, donne-lui un nom (ex : « Mon serveur ») et valide.</span>
+            </div>
+            <div class="wizard-step @(step <= 2 ? "current" : "done")">
+                <b>2. Copie le jeton du bot</b>
+                <span>Dans le menu de gauche : <b>Bot</b> → <b>Reset Token</b> → <b>Copy</b>. Colle-le ici (il reste chiffré sur ce PC) :</span>
+                <div class="inline">
+                    <input class="input grow" type="password" placeholder="Jeton du bot" @bind="newToken" @bind:event="oninput" autocomplete="off" disabled="@checking" />
+                    <button class="btn primary" disabled="@(checking || string.IsNullOrWhiteSpace(newToken))" @onclick="CheckToken">@(checking ? "Vérification…" : "Vérifier")</button>
+                </div>
+                @if (checkedName != null) { <span class="ok-text">✓ Bot « @checkedName » trouvé et activé.</span> }
+                <span class="help">Rien d'autre à cocher sur le portail : le bot n'a besoin d'aucune autorisation spéciale.</span>
+            </div>
+            <div class="wizard-step @(step == 3 ? "current" : "")">
+                <b>3. Ajoute-le à ton serveur Discord</b>
+                @if (step < 3)
+                {
+                    <span class="dim">Disponible après l'étape 2.</span>
+                }
+                else
+                {
+                    <span>Choisis ton serveur Discord dans la page qui s'ouvre, puis clique sur <b>Autoriser</b>.</span>
+                    <div><a class="btn green" href="@DiscordBot.InviteUrl(checkedApp)" target="_blank" rel="noopener noreferrer">➕ Ajouter le bot à mon serveur Discord</a></div>
+                    @if (Bot.Guilds.Count > 0)
+                    {
+                        <span class="ok-text">✓ Le bot est sur : @string.Join(", ", Bot.Guilds.Select(g => g.Name)). Tape <b>/aide</b> dans Discord pour essayer !</span>
+                    }
+                    else
+                    {
+                        <span class="dim small">@(Bot.Status == "online" ? "En attente de l'ajout…" : Bot.StatusText)</span>
+                    }
+                    <span class="help">Par défaut : tout le monde voit l'état et les joueurs (Lecteur), les admins de ton Discord ont le rôle Admin.
+                        Change-le avec « Qui peut faire quoi ».</span>
+                }
+            </div>
+        </ChildContent>
+        <Actions>
+            <button class="btn ghost" @onclick="CloseWizard">@(step == 3 ? "Terminé" : "Fermer")</button>
+        </Actions>
+    </Modal>
+}
+
+@if (rules != null)
+{
+    <Modal Title="Qui peut faire quoi depuis Discord" Wide="true" OnClose="() => rules = null">
+        <ChildContent>
+            <span class="help">Chaque membre a le rôle le plus élevé parmi ses règles. Depuis Discord, personne ne peut être Propriétaire.
+                Lecteur : /statut, /joueurs, /ip · Modérateur : en plus démarrer, arrêter, sauvegarder, /dire, /commande · Admin : pareil (réservé à tes proches).</span>
+            @foreach (var r in rules)
+            {
+                var rule = r;
+                <div class="rule-card">
+                    <div class="rule-head">
+                        <b>@RuleLabel(rule)</b>
+                        <select class="input narrow" value="@rule.Role" @onchange="e => rule.Role = e.Value?.ToString()">
+                            <option value="None">Aucun accès</option>
+                            <option value="Viewer">Lecteur</option>
+                            <option value="Moderator">Modérateur</option>
+                            <option value="Admin">Admin</option>
+                        </select>
+                        @if (rule.RoleId != DiscordBot.Everyone && rule.RoleId != DiscordBot.Admins)
+                        {
+                            <button class="btn ghost small" title="Retirer cette règle" @onclick="() => rules.Remove(rule)">✕</button>
+                        }
+                    </div>
+                    @if (rule.Role != "None")
+                    {
+                        <div class="rule-servers">
+                            <label class="check"><input type="checkbox" checked="@rule.AllServers" @onchange="e => rule.AllServers = (bool)e.Value" /> Tous les serveurs</label>
+                            @if (!rule.AllServers)
+                            {
+                                @foreach (var s in Local.Servers)
+                                {
+                                    var name = s.Name;
+                                    <label class="check"><input type="checkbox" checked="@rule.Servers.Contains(name)" @onchange="e => Toggle(rule, name, (bool)e.Value)" /> @name</label>
+                                }
+                            }
+                        </div>
+                        @if (rule.Role != "Viewer")
+                        {
+                            <input class="input" placeholder="Commandes de console permises (vide = toutes), ex : say, whitelist add" value="@string.Join(", ", rule.AllowedCommands ?? new List<string>())"
+                                   @onchange="e => rule.AllowedCommands = Split(e.Value?.ToString())" />
+                        }
+                    }
+                </div>
+            }
+            @{
+                var available = Bot.Guilds.SelectMany(g => g.Roles.Select(x => new { Id = x.Key, Name = x.Value + (Bot.Guilds.Count > 1 ? " (" + g.Name + ")" : "") }))
+                                   .Where(x => !rules.Any(r => r.RoleId == x.Id)).ToList();
+            }
+            @if (available.Count > 0)
+            {
+                <div class="inline">
+                    <select class="input grow" @bind="addRoleId">
+                        <option value="">Choisir un rôle Discord…</option>
+                        @foreach (var x in available) { <option value="@x.Id">@x.Name</option> }
+                    </select>
+                    <button class="btn ghost" disabled="@string.IsNullOrEmpty(addRoleId)" @onclick="() => AddRule(available.First(x => x.Id == addRoleId).Name)">＋ Ajouter une règle</button>
+                </div>
+            }
+            else if (Bot.Guilds.Count == 0)
+            {
+                <span class="dim small">Pour donner des droits selon les rôles Discord, ajoute d'abord le bot à ton serveur Discord.</span>
+            }
+        </ChildContent>
+        <Actions>
+            <button class="btn ghost" @onclick="() => rules = null">Annuler</button>
+            <button class="btn green" @onclick="SaveRules">Enregistrer</button>
+        </Actions>
+    </Modal>
+}
+
+@code {
+    private bool wizard, checking;
+    private int step = 1;
+    private string newToken, checkedName, checkedApp, address, addRoleId;
+    private List<DiscordRoleRule> rules;
+
+    private bool Configured => !string.IsNullOrEmpty(App.DiscordBotToken);
+
+    protected override void OnInitialized()
+    {
+        address = App.DiscordBotAddress;
+        Bot.Changed += OnChanged;
+    }
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+    public void Dispose() => Bot.Changed -= OnChanged;
+
+    private void OpenWizard()
+    {
+        newToken = null; checkedName = null; checkedApp = null;
+        step = 1;
+        wizard = true;
+    }
+
+    private void CloseWizard() { if (!checking) wizard = false; }
+
+    private async Task CheckToken()
+    {
+        checking = true;
+        step = 2;
+        try
+        {
+            var info = await DiscordBot.CheckTokenAsync(newToken);
+            string t = newToken.Trim();
+            if (t.StartsWith("Bot ", StringComparison.OrdinalIgnoreCase)) t = t.Substring(4).Trim();
+            App.DiscordBotToken = Secrets.Protect(t);
+            // Autre bot : ses serveurs Discord autorisés repartent de zéro
+            if (App.DiscordBotApplicationId != info.ApplicationId) App.DiscordBotGuilds = null;
+            App.DiscordBotApplicationId = info.ApplicationId;
+            App.DiscordBotEnabled = true;
+            if (App.DiscordBotRules == null) App.DiscordBotRules = DiscordBot.DefaultRules();
+            App.Save();
+            Bot.Restart();
+            checkedName = info.Name;
+            checkedApp = info.ApplicationId;
+            newToken = null;
+            step = 3;
+        }
+        catch (Exception ex) { Toasts.Error(ex is InvalidOperationException ? ex.Message : "Discord injoignable : " + ex.Message); }
+        finally { checking = false; }
+    }
+
+    private void SetEnabled(bool on)
+    {
+        App.DiscordBotEnabled = on;
+        App.Save();
+        if (on) Bot.Restart(); else Bot.Stop();
+    }
+
+    private void SaveAddress()
+    {
+        App.DiscordBotAddress = (address ?? "").Trim();
+        App.Save();
+    }
+
+    private async Task UsePublicIp()
+    {
+        string ip = await Network.GetPublicIpAsync();
+        if (ip == null) { Toasts.Error("IP publique introuvable (Internet ?)."); return; }
+        address = ip;
+        SaveAddress();
+        Toasts.Show("Adresse enregistrée. Pense à rediriger les ports sur ta box, sinon utilise plutôt l'adresse d'un tunnel (playit.gg…).");
+    }
+
+    private async Task Remove()
+    {
+        if (!await Dialogs.Confirm("Retirer le bot", "Le launcher oublie le jeton et le bot se déconnecte.\nPour le retirer de ton serveur Discord : clic droit sur le bot → Expulser.", "Retirer", true)) return;
+        Bot.Stop();
+        App.DiscordBotEnabled = false;
+        App.DiscordBotToken = null;
+        App.DiscordBotApplicationId = null;
+        App.DiscordBotGuilds = null;
+        App.Save();
+    }
+
+    private void OpenRules()
+    {
+        // Copie de travail : rien n'est changé avant « Enregistrer »
+        rules = (App.DiscordBotRules ?? DiscordBot.DefaultRules()).Select(r => new DiscordRoleRule
+        {
+            RoleId = r.RoleId, RoleName = r.RoleName, Role = r.Role, AllServers = r.AllServers,
+            Servers = (r.Servers ?? new List<string>()).ToList(), AllowedCommands = (r.AllowedCommands ?? new List<string>()).ToList(),
+        }).ToList();
+        if (!rules.Any(r => r.RoleId == DiscordBot.Everyone)) rules.Insert(0, new DiscordRoleRule { RoleId = DiscordBot.Everyone, Role = "None" });
+        if (!rules.Any(r => r.RoleId == DiscordBot.Admins)) rules.Insert(1, new DiscordRoleRule { RoleId = DiscordBot.Admins, Role = "None" });
+        addRoleId = "";
+    }
+
+    private string RuleLabel(DiscordRoleRule r)
+    {
+        if (r.RoleId == DiscordBot.Everyone) return "Tout le monde";
+        if (r.RoleId == DiscordBot.Admins) return "Admins du serveur Discord (droit « Gérer le serveur »)";
+        // Nom à jour si le bot connaît le rôle
+        var known = Bot.Guilds.SelectMany(g => g.Roles).FirstOrDefault(x => x.Key == r.RoleId);
+        return "Rôle « " + (known.Value ?? r.RoleName ?? r.RoleId) + " »";
+    }
+
+    private void AddRule(string name)
+    {
+        rules.Add(new DiscordRoleRule { RoleId = addRoleId, RoleName = name, Role = "Moderator" });
+        addRoleId = "";
+    }
+
+    private static void Toggle(DiscordRoleRule rule, string server, bool on)
+    {
+        rule.Servers.RemoveAll(x => x == server);
+        if (on) rule.Servers.Add(server);
+    }
+
+    private static List<string> Split(string text) =>
+        (text ?? "").Split(new[] { ',', ';', '\n' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim().TrimStart('/')).Where(x => x.Length > 0).Distinct().ToList();
+
+    private void SaveRules()
+    {
+        foreach (var r in rules.Where(r => !r.AllServers && r.Servers.Count == 0 && r.Role != "None"))
+        {
+            Toasts.Error("« " + RuleLabel(r) + " » : coche au moins un serveur (ou « Tous les serveurs »).");
+            return;
+        }
+        App.DiscordBotRules = rules;
+        App.Save();
+        rules = null;
+        Toasts.Success("Droits Discord enregistrés : ils s'appliquent tout de suite.");
+    }
+}

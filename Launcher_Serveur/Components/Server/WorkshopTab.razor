@@ -1,0 +1,298 @@
+@* Mods des jeux Steam : Workshop (Project Zomboid, Garry's Mod, ARK) ou CurseForge (ARK: Survival Ascended) *@
+@using Launcher_Serveur.Core.Games.Workshop
+@inject ToastService Toasts
+@inject DialogService Dialogs
+
+@if (data == null)
+{
+    <div class="dim">@(loadError ?? "Chargement…")</div>
+}
+else if (!data.Supported)
+{
+    <div class="card stack"><h3>Mods</h3><div class="notice">@data.Reason</div></div>
+}
+else
+{
+    <div class="stack">
+        <div class="addon-head">
+            <div>
+                <h3>Mods — @data.SourceLabel</h3>
+                <span class="dim small">@data.HowItWorks</span>
+            </div>
+            <div class="segmented">
+                <button class="@(view == "list" ? "active" : "")" @onclick='() => view = "list"'>Mes mods (@data.Items.Count)</button>
+                <button class="@(view == "add" ? "active" : "")" @onclick='() => view = "add"'>＋ Ajouter</button>
+            </div>
+        </div>
+
+        @if (data.ServerRunning)
+        {
+            <div class="notice">Le serveur tourne : les changements seront appliqués au prochain démarrage.</div>
+        }
+
+        @if (view == "add")
+        {
+            <div class="card stack">
+                <b>Coller un lien, un numéro ou une collection</b>
+                <form class="search-bar" @onsubmit="Add" @onsubmit:preventDefault>
+                    <input class="input" placeholder="@(data.Kind == "ark-curseforge" ? "ex : 928548 ou https://www.curseforge.com/ark-survival-ascended/mods/…" : "ex : https://steamcommunity.com/sharedfiles/filedetails/?id=2392709985")"
+                           @bind="addText" @bind:event="oninput" disabled="@adding" />
+                    <button class="btn primary" type="submit" disabled="@(adding || string.IsNullOrWhiteSpace(addText))">@(adding ? "Ajout…" : "Ajouter")</button>
+                </form>
+                <span class="help">
+                    @if (data.Kind == "ark-curseforge")
+                    {
+                        <span>Le numéro est le « Project ID » affiché sur la page du mod. Tu peux en coller plusieurs d'un coup.</span>
+                    }
+                    else
+                    {
+                        <span>Tu peux coller plusieurs liens d'un coup, ou le lien d'une <b>collection</b> : tous ses mods sont ajoutés.</span>
+                    }
+                    <a class="link" href="@data.BrowseUrl" target="_blank" rel="noopener noreferrer">Parcourir @data.SourceLabel ↗</a>
+                </span>
+                @if (adding) { <span class="dim small">Ajout en cours… (les détails s'affichent aussi dans la console)</span> }
+            </div>
+
+            <div class="card stack">
+                <b>Rechercher</b>
+                @if (!data.CanSearch)
+                {
+                    <span class="help">
+                        @if (data.Kind == "ark-curseforge")
+                        {
+                            <span>La recherche demande la clé API CurseForge (gratuite) : <b>Paramètres → Mods et plugins</b>.</span>
+                        }
+                        else
+                        {
+                            <span>La recherche demande une clé Steam (gratuite, sur
+                                <a class="link" href="https://steamcommunity.com/dev/apikey" target="_blank" rel="noopener noreferrer">steamcommunity.com/dev/apikey ↗</a>) :
+                                colle-la dans <b>Paramètres → Mods et plugins</b>. Sans clé, colle simplement le lien d'un mod ci-dessus.</span>
+                        }
+                        @if (Host.IsRemote) { <span> C'est le propriétaire du serveur qui doit l'ajouter sur son PC.</span> }
+                    </span>
+                }
+                else
+                {
+                    <form class="search-bar" @onsubmit="() => Search(1)" @onsubmit:preventDefault>
+                        <input class="input" placeholder="Nom d'un mod (vide = les plus populaires)" @bind="query" disabled="@searching" />
+                        <button class="btn ghost" type="submit" disabled="@searching">@(searching ? "Recherche…" : "Rechercher")</button>
+                    </form>
+                    @if (searchError != null) { <div class="notice warn">@searchError</div> }
+                    @if (results != null)
+                    {
+                        @if (results.Count == 0) { <span class="dim">Aucun résultat.</span> }
+                        <div class="list">
+                            @foreach (var r in results)
+                            {
+                                var item = r;
+                                <div class="row addon">
+                                    <AddonIcon Url="@item.Preview" Title="@item.Title" />
+                                    <div class="main-col">
+                                        <b>@item.Title</b>
+                                        <span class="dim small clamp">@item.Description</span>
+                                        <span class="dim small">
+                                            @if (item.Subscribers > 0) { <span>👥 @Launcher_Serveur.Core.Games.Minecraft.ModManager.FormatDownloads(item.Subscribers) · </span> }
+                                            @if (item.Size > 0) { <span>@Format.Bytes(item.Size) · </span> }
+                                            <a class="link" href="@item.PageUrl" target="_blank" rel="noopener noreferrer">page ↗</a>
+                                        </span>
+                                    </div>
+                                    @if (item.Added) { <span class="badge st-Running">✓ Ajouté</span> }
+                                    else { <button class="btn green small" disabled="@adding" @onclick="() => AddOne(item)">＋ Ajouter</button> }
+                                </div>
+                            }
+                        </div>
+                        @if (results.Count >= 20)
+                        {
+                            <div class="btn-row">
+                                @if (page > 1) { <button class="btn ghost" disabled="@searching" @onclick="() => Search(page - 1)">← Précédents</button> }
+                                <button class="btn ghost" disabled="@searching" @onclick="() => Search(page + 1)">Suivants →</button>
+                            </div>
+                        }
+                    }
+                }
+            </div>
+        }
+        else
+        {
+            <div class="btn-row">
+                <button class="btn ghost" disabled="@busy" @onclick="Refresh">🔄 @(data.Kind == "gmod" ? "Rechercher les mises à jour" : "Actualiser les infos")</button>
+                @if (data.Items.Count > 8)
+                {
+                    <input class="input narrow-wide" placeholder="🔍 Filtrer" @bind="filter" @bind:event="oninput" />
+                }
+                @if (busy) { <span class="dim small">@busyText</span> }
+            </div>
+
+            @if (data.Items.Count == 0)
+            {
+                <div class="card empty-state">
+                    <div class="big">🧩</div>
+                    <b>Aucun mod</b>
+                    <span class="dim">Clique sur « ＋ Ajouter » et colle le lien d'un mod ou d'une collection.</span>
+                </div>
+            }
+            else
+            {
+                @if (data.OrderMatters)
+                {
+                    <span class="dim small">L'ordre compte : les mods du haut sont chargés en premier@(data.Kind == "zomboid" ? " (les bibliothèques doivent être au-dessus des mods qui les utilisent)" : " et sont prioritaires").</span>
+                }
+                <div class="list">
+                    @for (int i = 0; i < data.Items.Count; i++)
+                    {
+                        var it = data.Items[i];
+                        int index = i;
+                        if (!string.IsNullOrWhiteSpace(filter) && it.Title.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0 && it.Id != filter.Trim()) continue;
+                        <div class="row addon @(it.Enabled ? "" : "disabled")">
+                            @if (data.OrderMatters)
+                            {
+                                <div class="order-btns">
+                                    <button class="btn ghost tiny" title="Monter" disabled="@(busy || index == 0)" @onclick="() => Move(index, -1)">▲</button>
+                                    <button class="btn ghost tiny" title="Descendre" disabled="@(busy || index == data.Items.Count - 1)" @onclick="() => Move(index, 1)">▼</button>
+                                </div>
+                            }
+                            <AddonIcon Url="@it.Preview" Title="@it.Title" />
+                            <div class="main-col">
+                                <b>@it.Title</b>
+                                <span class="dim small">
+                                    <span class="mono">@it.Id</span>
+                                    @if (it.Size > 0) { <span> · @Format.Bytes(it.Size)</span> }
+                                    @if (it.Updated != null) { <span> · mis à jour le @it.Updated</span> }
+                                    <span> · </span><a class="link" href="@it.PageUrl" target="_blank" rel="noopener noreferrer">page ↗</a>
+                                </span>
+                                @if (it.SubMods.Count > 1)
+                                {
+                                    <div class="submods">
+                                        @foreach (var sm in it.SubMods)
+                                        {
+                                            var sub = sm;
+                                            <label class="check small" title="@sub.Id"><input type="checkbox" checked="@sub.Enabled" disabled="@(busy || !it.Enabled)" @onchange="e => ToggleSub(it, sub, (bool)e.Value)" /> @sub.Name</label>
+                                        }
+                                    </div>
+                                }
+                                else if (it.SubMods.Count == 1 && it.SubMods[0].Id != it.Title)
+                                {
+                                    <span class="dim small">Mod : <span class="mono">@it.SubMods[0].Id</span></span>
+                                }
+                                @if (it.Maps.Count > 0) { <span class="dim small">🗺 Carte : @string.Join(", ", it.Maps)</span> }
+                                @if (it.Note != null) { <span class="small warn-text">@it.Note</span> }
+                            </div>
+                            @if (it.UpdateAvailable) { <span class="badge">⬆ mise à jour</span> }
+                            <label class="switch" title="@(it.Enabled ? "Activé" : "Désactivé")">
+                                <input type="checkbox" checked="@it.Enabled" disabled="@busy" @onchange="e => Toggle(it, (bool)e.Value)" />
+                                <span class="small">@(it.Enabled ? "Activé" : "Désactivé")</span>
+                            </label>
+                            <button class="btn ghost small" title="Retirer de la liste" disabled="@busy" @onclick="() => Remove(it)">🗑</button>
+                        </div>
+                    }
+                </div>
+            }
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public IServerHost Host { get; set; }
+    [Parameter] public string ServerName { get; set; }
+
+    private WorkshopVm data;
+    private string loadError, loadedFor, view = "list", addText, query, searchError, filter, busyText;
+    private List<WorkshopItemVm> results;
+    private int page = 1;
+    private bool adding, searching, busy;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        string key = Host.Id + "/" + ServerName;
+        if (key == loadedFor) return;
+        loadedFor = key;
+        data = null; results = null; view = "list"; filter = null;
+        await Load();
+    }
+
+    private async Task Load()
+    {
+        try { data = await Host.WorkshopAsync(ServerName); loadError = null; }
+        catch (Exception ex) { loadError = "Impossible de charger les mods : " + ex.Message; }
+    }
+
+    private async Task Add()
+    {
+        adding = true;
+        try
+        {
+            Toasts.Success(await Host.WorkshopAddAsync(ServerName, addText));
+            addText = "";
+            await Load();
+            view = "list";
+        }
+        catch (Exception ex) { Toasts.Error(ex is InvalidOperationException ? ex.Message : "Ajout impossible (Internet ?) : " + ex.Message); }
+        finally { adding = false; }
+    }
+
+    private async Task AddOne(WorkshopItemVm item)
+    {
+        adding = true;
+        try
+        {
+            Toasts.Success(await Host.WorkshopAddAsync(ServerName, item.Id));
+            item.Added = true;
+            await Load();
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+        finally { adding = false; }
+    }
+
+    private async Task Search(int p)
+    {
+        searching = true;
+        searchError = null;
+        try { results = await Host.WorkshopSearchAsync(ServerName, query, p); page = p; }
+        catch (Exception ex) { searchError = ex is InvalidOperationException ? ex.Message : "Recherche impossible (Internet ?) : " + ex.Message; }
+        finally { searching = false; }
+    }
+
+    private async Task Save(string text)
+    {
+        busy = true;
+        busyText = text;
+        try
+        {
+            string result = await Host.WorkshopSetAsync(ServerName, data.Items);
+            if (result != "Enregistré.") Toasts.Show(result);
+            await Load();
+        }
+        catch (Exception ex) { Toasts.Error(ex); await Load(); }
+        finally { busy = false; busyText = null; }
+    }
+
+    private Task Toggle(WorkshopItemVm it, bool on) { it.Enabled = on; return Save(on ? "Activation…" : "Désactivation…"); }
+
+    private Task ToggleSub(WorkshopItemVm it, WorkshopSubMod sub, bool on) { sub.Enabled = on; return Save("Enregistrement…"); }
+
+    private Task Move(int index, int delta)
+    {
+        int target = index + delta;
+        if (target < 0 || target >= data.Items.Count) return Task.CompletedTask;
+        var it = data.Items[index];
+        data.Items.RemoveAt(index);
+        data.Items.Insert(target, it);
+        return Save("Enregistrement de l'ordre…");
+    }
+
+    private async Task Remove(WorkshopItemVm it)
+    {
+        if (!await Dialogs.Confirm("Retirer le mod", "Retirer « " + it.Title + " » de la liste des mods de ce serveur ?", "Retirer", true)) return;
+        data.Items.Remove(it);
+        await Save("Suppression…");
+    }
+
+    private async Task Refresh()
+    {
+        busy = true;
+        busyText = data.Kind == "gmod" ? "Recherche des mises à jour…" : "Actualisation…";
+        try { Toasts.Show(await Host.WorkshopRefreshAsync(ServerName)); await Load(); }
+        catch (Exception ex) { Toasts.Error(ex); }
+        finally { busy = false; busyText = null; }
+    }
+}

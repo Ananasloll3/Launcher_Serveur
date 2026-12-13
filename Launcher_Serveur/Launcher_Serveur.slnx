@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="Launcher_Serveur.csproj" />
+  <!-- SDK des extensions, et version sans écran (Linux / test Windows), dans les dossiers voisins -->
+  <Project Path="../Launcher_Serveur.Sdk/Launcher_Serveur.Sdk.csproj" />
+  <Project Path="../Launcher_Serveur.Linux/Launcher_Serveur.Linux.csproj" />
+</Solution>

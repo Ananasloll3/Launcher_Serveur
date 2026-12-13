@@ -1,0 +1,41 @@
+@* Page HTML de l'interface web (navigateur / téléphone) *@
+@using Microsoft.AspNetCore.Http
+@inject AppSettings App
+<!DOCTYPE html>
+<html lang="@(Lang == "zh" ? "zh-CN" : Lang)" data-lang="@Lang" class="i18n-pending">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#111115" />
+    <meta name="robots" content="noindex, nofollow" />
+    <base href="/" />
+    <title>Launcher de serveurs</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎮</text></svg>" />
+    <link rel="stylesheet" href="css/app.css" />
+</head>
+<body>
+    <WebApp Address="@Address" @rendermode="new Microsoft.AspNetCore.Components.Web.InteractiveServerRenderMode(false)" />
+    <div id="blazor-error-ui" class="web-error">La connexion avec le launcher est perdue. <a href="">Recharger</a></div>
+    <script src="js/i18n.js"></script>
+    <script src="_framework/blazor.web.js"></script>
+    <script src="js/app.js"></script>
+</body>
+</html>
+
+@code {
+    [CascadingParameter] public HttpContext HttpContext { get; set; }
+
+    /// <summary>Langue par défaut des visiteurs : celle du launcher (chacun peut la changer pour son navigateur).</summary>
+    private string Lang => App.UiLanguage;
+
+    /// <summary>Adresse de la personne (IPv4, ou IPv6 telle quelle : la convertir en IPv4 donnerait une adresse fausse).</summary>
+    private string Address
+    {
+        get
+        {
+            var ip = HttpContext?.Connection.RemoteIpAddress;
+            if (ip == null) return "?";
+            return (ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip).ToString();
+        }
+    }
+}

@@ -1,0 +1,171 @@
+@inject ToastService Toasts
+@inject AppSettings App
+
+@if (Details == null) { <div class="dim">Chargement…</div> }
+else
+{
+    <div class="stack">
+        <div class="card stack">
+            <h3>Démarrage et crash</h3>
+            <label class="check"><input type="checkbox" @bind="a.AutoStart" /> Démarrer ce serveur à l'ouverture du launcher</label>
+            <label class="check"><input type="checkbox" @bind="a.AutoRestart" /> Redémarrer automatiquement en cas de crash (3 crashs maximum en 10 minutes)</label>
+        </div>
+
+        <div class="card stack">
+            <h3>💤 Veille automatique</h3>
+            <span class="dim small">Économise la mémoire et le processeur de ton PC quand personne ne joue.</span>
+            @if (Details.Auto.IdleAvailable)
+            {
+                <div class="inline">
+                    <label class="check"><input type="checkbox" @bind="a.IdleStop" /> Arrêter le serveur quand personne n'est connecté depuis</label>
+                    <input class="input narrow" type="number" min="1" max="1440" @bind="a.IdleMinutes" />
+                    <span>minutes</span>
+                    @if (a.IdleStop && Details.Auto.IdleStopAt != null) { <span class="badge">arrêt à @Details.Auto.IdleStopAt si personne ne vient</span> }
+                </div>
+            }
+            else
+            {
+                <span class="notice">L'arrêt automatique n'est pas possible pour ce jeu : le launcher ne sait pas compter ses joueurs.</span>
+            }
+            @if (Details.Auto.WakeAvailable)
+            {
+                <label class="check"><input type="checkbox" @bind="a.WakeOnConnect" /> Réveiller le serveur quand un joueur essaie de se connecter</label>
+                @if (a.WakeOnConnect)
+                {
+                    <div class="notice">Quand le serveur est arrêté, il reste visible dans la liste des serveurs du jeu avec la mention « En veille ». Le premier joueur qui se connecte le réveille : il reçoit le message « Reviens dans environ 30 secondes », puis peut rejoindre normalement.
+Le launcher doit rester ouvert (il peut être réduit dans la barre des tâches).</div>
+                }
+                @if (Details.Auto.Sleeping) { <span class="badge st-Sleeping"><span class="dot st-Sleeping"></span>En veille en ce moment</span> }
+                @if (!string.IsNullOrEmpty(Details.Auto.SleepError)) { <span class="notice error">@Details.Auto.SleepError</span> }
+            }
+            else
+            {
+                <span class="dim small">Le réveil à la connexion est disponible pour les serveurs Minecraft Java.</span>
+            }
+        </div>
+
+        <div class="card stack">
+            <h3>Redémarrage programmé</h3>
+            <div class="inline">
+                <label class="check"><input type="checkbox" @bind="a.ScheduledRestart" /> Redémarrer toutes les</label>
+                <input class="input narrow" type="number" min="1" max="168" @bind="a.ScheduledHours" />
+                <span>heures</span>
+                @if (a.ScheduledRestart && Details.Auto.NextRestart != null) { <span class="badge">prochain à @Details.Auto.NextRestart</span> }
+            </div>
+            <span class="dim small">Les joueurs sont prévenus 1 minute avant, si le jeu a une commande d'annonce.</span>
+        </div>
+
+        <div class="card stack">
+            <h3>Sauvegardes automatiques</h3>
+            <div class="inline">
+                <label class="check"><input type="checkbox" @bind="a.AutoBackup" /> Sauvegarder toutes les</label>
+                <input class="input narrow" type="number" min="5" max="10080" @bind="a.BackupMinutes" />
+                <span>minutes (pendant que le serveur tourne)</span>
+                @if (a.AutoBackup && Details.Auto.NextBackup != null) { <span class="badge">prochaine à @Details.Auto.NextBackup</span> }
+            </div>
+            <div class="inline">
+                <span>Garder les</span>
+                <input class="input narrow" type="number" min="1" max="1000" @bind="a.BackupKeep" />
+                <span>dernières sauvegardes</span>
+            </div>
+        </div>
+
+        @if (!string.IsNullOrEmpty(Details.SteamAppId))
+        {
+            <div class="card stack">
+                <h3>Mise à jour (SteamCMD)</h3>
+                <span class="dim small">Application Steam @Details.SteamAppId. SteamCMD est téléchargé automatiquement s'il manque.</span>
+                <label class="check"><input type="checkbox" @bind="a.UpdateBeforeStart" /> Mettre à jour le serveur avant chaque démarrage</label>
+                <label class="check"><input type="checkbox" checked="@betaOn" @onchange="e => betaOn = (bool)e.Value" /> Utiliser une version bêta du jeu</label>
+                @if (betaOn)
+                {
+                    <div class="inline">
+                        <span>Nom de la branche</span>
+                        <input class="input" style="max-width:220px" placeholder="ex : public-test" @bind="branch" />
+                        <button class="btn ghost small" @onclick="SaveBranch">Appliquer</button>
+                    </div>
+                    <span class="dim small">Le nom vient du jeu : il est indiqué sur sa page Steam ou par ses créateurs (souvent « public-test », « experimental » ou « beta »). Les bêtas peuvent contenir des bugs : fais une sauvegarde avant. La branche est installée à la prochaine mise à jour.</span>
+                }
+                else if (!string.IsNullOrEmpty(Details.SteamBranch))
+                {
+                    <div class="btn-row"><span class="dim small grow">@BranchOffText</span><button class="btn ghost small" @onclick="SaveBranch">Appliquer</button></div>
+                }
+                <div class="btn-row">
+                    <button class="btn ghost" disabled="@Summary.Active" @onclick="Update">⬇ Mettre à jour maintenant</button>
+                </div>
+            </div>
+        }
+
+        <div class="btn-row">
+            <button class="btn primary" @onclick="Save">Enregistrer</button>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public IServerHost Host { get; set; }
+    [Parameter] public string ServerName { get; set; }
+    [Parameter] public DetailsVm Details { get; set; }
+    [Parameter] public ServerVm Summary { get; set; }
+    [Parameter] public EventCallback<DetailsVm> DetailsChanged { get; set; }
+
+    private AutoVm a = new AutoVm();
+    private DetailsVm last;
+
+    protected override void OnParametersSet()
+    {
+        SyncBranch();
+        if (Details == null || Details == last) return;
+        last = Details;
+        var x = Details.Auto;
+        a = new AutoVm
+        {
+            AutoStart = x.AutoStart, AutoRestart = x.AutoRestart, ScheduledRestart = x.ScheduledRestart, ScheduledHours = x.ScheduledHours,
+            AutoBackup = x.AutoBackup, BackupMinutes = x.BackupMinutes, BackupKeep = x.BackupKeep, UpdateBeforeStart = x.UpdateBeforeStart,
+            IdleStop = x.IdleStop, IdleMinutes = x.IdleMinutes, WakeOnConnect = x.WakeOnConnect,
+        };
+    }
+
+    private async Task Save()
+    {
+        try
+        {
+            await DetailsChanged.InvokeAsync(await Host.SetAutoAsync(ServerName, a));
+            Toasts.Success("Automatisation enregistrée.");
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    private bool betaOn;
+    private string branch;
+    private string branchFor;
+    private string BranchOffText => "Branche actuelle : « " + Details.SteamBranch + " ». Clique sur Appliquer pour revenir à la version normale à la prochaine mise à jour.";
+
+    private void SyncBranch()
+    {
+        if (Details != null && branchFor != ServerName + "|" + Details.SteamBranch)
+        {
+            branchFor = ServerName + "|" + Details.SteamBranch;
+            betaOn = !string.IsNullOrEmpty(Details.SteamBranch);
+            branch = Details.SteamBranch;
+        }
+    }
+
+    private async Task SaveBranch()
+    {
+        try
+        {
+            string value = betaOn ? (branch ?? "").Trim() : "";
+            if (betaOn && value.Length == 0) { Toasts.Error("Indique le nom de la branche bêta."); return; }
+            await DetailsChanged.InvokeAsync(await Host.SetSteamBranchAsync(ServerName, value));
+            Toasts.Success(value.Length == 0 ? "Version normale du jeu : appliquée à la prochaine mise à jour." : "Branche « " + value + " » : appliquée à la prochaine mise à jour.");
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    private async Task Update()
+    {
+        try { await Host.UpdateAsync(ServerName); Toasts.Show("Mise à jour lancée (progression dans la console)."); }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+}

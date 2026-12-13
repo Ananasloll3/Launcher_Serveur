@@ -1,0 +1,44 @@
+@* Choix de la langue de l'interface. Global : la langue du launcher (enregistrée) ; sinon : seulement pour ce navigateur. *@
+@inject IJSRuntime JS
+@inject IServiceProvider Services
+
+<div class="segmented lang-picker" translate="no" role="group" aria-label="Langue · Language · 语言">
+    @foreach (var l in Launcher_Serveur.Core.Platform.Tr.Languages)
+    {
+        var code = l;
+        <button type="button" class="@(current == code ? "active" : null)" @onclick="() => Choose(code)">@Launcher_Serveur.Core.Platform.Tr.NativeName(code)</button>
+    }
+</div>
+
+@code {
+    /// <summary>Enregistrer comme langue du launcher (fenêtre, notifications, langue par défaut de l'interface web).</summary>
+    [Parameter] public bool Global { get; set; }
+
+    private string current;
+
+    private AppSettings App => Services.GetService(typeof(AppSettings)) as AppSettings;
+
+    protected override void OnInitialized()
+    {
+        if (Global && App != null) current = App.UiLanguage;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || Global) return;
+        try { current = await JS.InvokeAsync<string>("launcher.i18n.getLang"); StateHasChanged(); }
+        catch { }
+    }
+
+    private async Task Choose(string lang)
+    {
+        current = lang;
+        if (Global && App != null)
+        {
+            App.Language = lang;
+            App.Save();
+            Launcher_Serveur.Core.Platform.Tr.Current = lang;
+        }
+        try { await JS.InvokeVoidAsync("launcher.i18n.set", lang, true); } catch { }
+    }
+}

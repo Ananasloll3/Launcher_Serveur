@@ -1,0 +1,80 @@
+@implements IDisposable
+@inject AppState State
+@inject ServerManager Manager
+@inject DialogService Dialogs
+@inject ToastService Toasts
+@inject ShortcutService Shortcuts
+
+<header class="topbar">
+    <button class="btn ghost icon hamburger" title="Menu" @onclick="() => State.ToggleSidebar()">☰</button>
+    <div class="title ellipsis">@Title</div>
+    <div class="actions">
+        <AlertBell />
+        <button class="btn ghost small search-btn" title="Palette de commandes (Ctrl+K)" @onclick='() => Shortcuts.Raise("ctrl+k")'>🔍 <span class="label">Rechercher…</span> <kbd>Ctrl K</kbd></button>
+        @if (State.View == View.Home || State.View == View.Server)
+        {
+            <button class="btn ghost small" @onclick="Refresh">⟳ Actualiser</button>
+            @if (Manager.Servers.Any(s => s.IsProcessAlive))
+            {
+                <button class="btn red small" @onclick="StopAll">■ Tout arrêter</button>
+            }
+        }
+        @if (State.View != View.NewServer)
+        {
+            <button class="btn green small" @onclick="() => State.Show(View.NewServer)">＋ Nouveau serveur</button>
+        }
+    </div>
+</header>
+
+@code {
+    private string Title
+    {
+        get
+        {
+            switch (State.View)
+            {
+                case View.Server:
+                    return (State.SelectedHost != null && State.SelectedHost.IsRemote ? "🌐 " + State.SelectedHost.Title + "  ›  " : "") + State.SelectedServer;
+                case View.Settings: return "Paramètres";
+                case View.Extensions: return "Extensions";
+                case View.NewServer: return "Nouveau serveur";
+                case View.Share: return "Partager mes serveurs";
+                case View.Friends: return "Autres machines";
+                case View.Users: return "Personnes autorisées" + (State.SelectedHost != null && State.SelectedHost.IsRemote ? " — " + State.SelectedHost.Title : "");
+                default: return "Tableau de bord";
+            }
+        }
+    }
+
+    protected override void OnInitialized()
+    {
+        Manager.ListChanged += OnChanged;
+        State.Changed += OnChanged;
+    }
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        Manager.ListChanged -= OnChanged;
+        State.Changed -= OnChanged;
+    }
+
+    private async Task Refresh()
+    {
+        try
+        {
+            if (State.SelectedHost != null && State.SelectedHost.IsRemote) await State.SelectedHost.RefreshAsync();
+            else { Manager.Reload(); JavaLocator.GetAllAsyncWarmup(); }
+            Toasts.Show("Liste actualisée.");
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    private async Task StopAll()
+    {
+        var running = Manager.Servers.Where(s => s.IsProcessAlive).ToList();
+        if (!await Dialogs.Confirm("Tout arrêter", "Arrêter proprement les " + running.Count + " serveur(s) en cours ?", "Tout arrêter", true)) return;
+        foreach (var s in running) s.Stop();
+    }
+}

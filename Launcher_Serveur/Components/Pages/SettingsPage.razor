@@ -1,0 +1,431 @@
+@inject AppSettings App
+@inject ServerManager Manager
+@inject NativeService Native
+@inject ToastService Toasts
+@inject UpdateService Updates
+@inject DialogService Dialogs
+@inject LocalServerHost Local
+@inject AppState State
+@inject IServiceProvider Services
+@implements IDisposable
+
+<div class="settings">
+    <nav class="settings-nav">
+        @foreach (var t in Tabs)
+        {
+            var tab = t;
+            <button class="settings-tab @(Tab == tab.Id ? "active" : "")" @onclick="() => SelectTab(tab.Id)">
+                <span class="ico">@tab.Icon</span>
+                <span class="txt"><span class="name">@tab.Name</span><span class="sub">@tab.Sub</span></span>
+            </button>
+        }
+    </nav>
+
+    <div class="settings-body">
+        <div class="settings-head">
+            <span class="ico">@Current.Icon</span>
+            <div>
+                <h1>@Current.Name</h1>
+                <p class="dim">@Current.Description</p>
+            </div>
+        </div>
+
+        @switch (Tab)
+        {
+            case "folders":
+            <div class="card stack">
+                <h3>📁 Emplacements</h3>
+                <div class="field">
+                    <label>Dossier des serveurs</label>
+                    <div class="inline">
+                        <input class="input grow" @bind="root" />
+                        @if (Native.IsDesktop) { <button class="btn ghost" @onclick="() => Pick(ref root, true, null)">Parcourir…</button> }
+                        @if (Native.IsDesktop) { <button class="btn ghost" @onclick="() => Native.OpenFolder(root)" disabled="@string.IsNullOrWhiteSpace(root)">Ouvrir</button> }
+                    </div>
+                    <span class="help">Chaque sous-dossier est un serveur. Les dossiers qui commencent par « _ » sont ignorés.</span>
+                </div>
+                <div class="field">
+                    <label>Dossier des sauvegardes</label>
+                    <div class="inline">
+                        <input class="input grow" @bind="backup" placeholder="@("Vide = <dossier des serveurs>" + System.IO.Path.DirectorySeparatorChar + "_Backups")" />
+                        @if (Native.IsDesktop) { <button class="btn ghost" @onclick="() => Pick(ref backup, true, null)">Parcourir…</button> }
+                    </div>
+                </div>
+            </div>
+                <BackupDestinationsCard />
+                <DiskCard />
+                break;
+            case "java":
+            <div class="card stack">
+                <h3>☕ Java et SteamCMD</h3>
+                <div class="field">
+                    <label>Java forcé pour tous les serveurs</label>
+                    <div class="inline">
+                        <input class="input grow" @bind="java" placeholder="Vide = choisi automatiquement pour chaque serveur (recommandé)" />
+                        @if (Native.IsDesktop) { <button class="btn ghost" @onclick="() => Pick(ref java, false, JavaFilter)">Parcourir…</button> }
+                        <button class="btn ghost" @onclick="ShowJavas">Java détectés</button>
+                    </div>
+                </div>
+                @if (javas != null)
+                {
+                    <div class="list">
+                        @if (javas.Count == 0) { <div class="dim">Aucun Java trouvé : il sera proposé de le télécharger au démarrage d'un serveur Minecraft.</div> }
+                        @foreach (var j in javas)
+                        {
+                            <div class="row"><span class="badge">Java @j.Major</span><div class="main-col"><b>@j.ShortDisplay</b><span class="dim small mono ellipsis">@j.Path</span></div></div>
+                        }
+                    </div>
+                }
+                <div class="field">
+                    <label>SteamCMD (@(Os.Windows ? "steamcmd.exe" : "steamcmd.sh"))</label>
+                    <div class="inline">
+                        <input class="input grow" @bind="steamcmd" placeholder="Vide = téléchargé automatiquement si besoin" />
+                        @if (Native.IsDesktop) { <button class="btn ghost" @onclick="() => Pick(ref steamcmd, false, SteamFilter)">Parcourir…</button> }
+                    </div>
+                </div>
+            </div>
+                break;
+            case "mods":
+            <div class="card stack">
+                <h3>🔑 Clés des sites de mods</h3>
+                <span class="help">Modrinth, Hangar et SpigotMC marchent tout de suite. CurseForge demande une clé API gratuite :
+                    crée un compte sur <a class="link" href="https://console.curseforge.com/" target="_blank" rel="noopener noreferrer">console.curseforge.com ↗</a>,
+                    ouvre « API keys », copie la clé et colle-la ici.</span>
+                <div class="inline">
+                    <input class="input" type="password" placeholder="Clé API CurseForge (facultatif)" @bind="curseKey" autocomplete="off" />
+                    <button class="btn ghost" disabled="@testingKey" @onclick="TestCurseKey">@(testingKey ? "Test…" : "Tester")</button>
+                </div>
+                <span class="help">Steam Workshop (Project Zomboid, Garry's Mod, ARK) : les mods s'ajoutent en collant leur lien. Pour aussi pouvoir <b>rechercher</b>,
+                    crée une clé Steam gratuite sur <a class="link" href="https://steamcommunity.com/dev/apikey" target="_blank" rel="noopener noreferrer">steamcommunity.com/dev/apikey ↗</a>
+                    (nom de domaine : mets « localhost ») et colle-la ici.</span>
+                <input class="input" type="password" placeholder="Clé Steam Web API (facultatif)" @bind="steamKey" autocomplete="off" />
+            </div>
+                break;
+            case "alerts":
+            <div class="card stack">
+                <h3>🔔 Quand me prévenir</h3>
+                <label class="switch"><input type="checkbox" @bind="alerts" /> <span>Me prévenir quand quelque chose ne va pas</span></label>
+                @if (alerts)
+                {
+                    <div class="inline">
+                        <label class="check"><input type="checkbox" @bind="alertRam" /> Mémoire du PC presque pleine : moins de</label>
+                        <input class="input narrow" type="number" min="2" max="50" @bind="alertRamPercent" />
+                        <span>% libre (et serveur à court de mémoire)</span>
+                    </div>
+                    <label class="check"><input type="checkbox" @bind="alertLag" /> Serveur qui rame (Minecraft : « Can't keep up! »)</label>
+                    <div class="inline">
+                        <label class="check"><input type="checkbox" @bind="alertDisk" /> Disque presque plein : moins de</label>
+                        <input class="input narrow" type="number" min="1" max="1000" @bind="alertDiskGb" />
+                        <span>Go libres</span>
+                    </div>
+                    <span class="help">Les crashs à répétition (3 en 15 minutes) sont toujours signalés. Les alertes apparaissent dans la cloche 🔔 en haut, en notification Windows quand le launcher est réduit, et sur Discord si c'est coché plus bas.</span>
+                    <div class="btn-row"><button class="btn ghost" @onclick="TestAlert">Envoyer une alerte de test</button></div>
+                }
+            </div>
+                break;
+            case "discord":
+                <DiscordBotCard />
+            <div class="card stack">
+                <h3>🔔 Notifications Discord (webhook)</h3>
+                <div class="field">
+                    <label>URL du webhook</label>
+                    <div class="inline">
+                        <input class="input grow" @bind="webhook" placeholder="https://discord.com/api/webhooks/…" />
+                        <button class="btn ghost" disabled="@string.IsNullOrWhiteSpace(webhook)" @onclick="TestDiscord">Tester</button>
+                    </div>
+                    <span class="help">Sur Discord : Paramètres du salon → Intégrations → Webhooks → Nouveau webhook → Copier l'URL.</span>
+                </div>
+                <div class="inline">
+                    <span>Prévenir pour :</span>
+                    <label class="check"><input type="checkbox" @bind="onStart" /> Démarrage</label>
+                    <label class="check"><input type="checkbox" @bind="onStop" /> Arrêt</label>
+                    <label class="check"><input type="checkbox" @bind="onCrash" /> Crash</label>
+                    <label class="check"><input type="checkbox" @bind="onPlayers" /> Joueurs</label>
+                    <label class="check"><input type="checkbox" @bind="onAlerts" /> Alertes</label>
+                </div>
+            </div>
+                break;
+            case "network":
+                <TunnelCard />
+                break;
+            case "updates":
+            @if (!Native.IsDesktop)
+            {
+                <div class="card stack">
+                    <h3>Mises à jour</h3>
+                    <span>Version installée : <b>@UpdateService.CurrentVersion</b></span>
+                    <span class="dim">Pour mettre à jour, relance le script d'installation avec la nouvelle version : tes serveurs et réglages sont gardés.</span>
+                </div>
+            }
+            else
+            {
+            <div class="card stack">
+                <h3>Mises à jour du launcher</h3>
+                <div class="inline">
+                    <span>Version installée : <b>@UpdateService.CurrentVersion</b></span>
+                    @switch (Updates.Status)
+                    {
+                        case UpdateStatus.UpToDate: <span class="badge st-Running">✓ À jour</span> break;
+                        case UpdateStatus.Available: <span class="badge st-Updating">Version @Updates.NewVersion disponible</span> break;
+                        case UpdateStatus.Downloading: <span class="badge st-Updating">Téléchargement… @Updates.Progress %</span> break;
+                        case UpdateStatus.Ready: <span class="badge st-Running">Version @Updates.NewVersion prête</span> break;
+                    }
+                </div>
+                <div class="field">
+                    <label>Dépôt GitHub du launcher</label>
+                    <input class="input" @bind="repo" placeholder="https://github.com/ton-pseudo/Launcher_Serveur" />
+                    <span class="help">Les nouvelles versions sont prises dans les « Releases » de ce dépôt. Laisse vide pour désactiver les mises à jour.</span>
+                </div>
+                <label class="check"><input type="checkbox" @bind="autoDownload" /> Télécharger les mises à jour automatiquement (elles s'installent à la fermeture du launcher)</label>
+                @if (!string.IsNullOrEmpty(Updates.Message) && Updates.Status != UpdateStatus.Idle)
+                {
+                    <div class="notice @(Updates.Status == UpdateStatus.Error ? "error" : Updates.Status == UpdateStatus.NotInstalled || Updates.Status == UpdateStatus.NotConfigured ? "warn" : "")">@Updates.Message</div>
+                }
+                @if (Updates.Status == UpdateStatus.Downloading)
+                {
+                    <div class="progress"><div style="width:@(Updates.Progress)%"></div></div>
+                }
+                <div class="btn-row">
+                    <button class="btn ghost" disabled="@(Updates.Status == UpdateStatus.Checking || Updates.Status == UpdateStatus.Downloading)" @onclick="CheckUpdates">🔄 Vérifier maintenant</button>
+                    @if (Updates.Status == UpdateStatus.Available)
+                    {
+                        <button class="btn green" @onclick="() => Updates.DownloadAsync()">⬇ Télécharger la version @Updates.NewVersion</button>
+                    }
+                    @if (Updates.Status == UpdateStatus.Ready)
+                    {
+                        <button class="btn green" @onclick="InstallUpdate">Redémarrer et installer</button>
+                    }
+                </div>
+            </div>
+            }
+                break;
+            case "extensions":
+                @* Cartes de réglages ajoutées par les extensions *@
+                <ExtensionSlot Slot="Launcher_Serveur.Sdk.UiSlot.Settings" />
+                break;
+            default:
+            <div class="card stack">
+                <div class="card-title-row">
+                    <h3 translate="no">🌐 Langue · Language · 语言</h3>
+                    <LanguagePicker Global="true" />
+                </div>
+            </div>
+            <div class="card stack">
+                <h3>@(Native.IsDesktop ? "🪟 Fenêtre et console" : "🖥 Console")</h3>
+                @if (Native.IsDesktop) { <label class="check"><input type="checkbox" @bind="tray" /> Réduire dans la zone de notification (les serveurs continuent de tourner)</label> }
+                @if (Native.IsDesktop && WindowsStartup.Supported)
+                {
+                    <label class="check"><input type="checkbox" checked="@startWithWindows" @onchange="ToggleStartup" /> Lancer le launcher en arrière-plan à l'ouverture de ma session Windows</label>
+                    @if (DesktopHost.Current != null)
+                    {
+                        <span class="help">Le launcher tourne en arrière-plan : fermer cette fenêtre n'arrête pas tes serveurs.
+                            Pour tout arrêter : clic droit sur l'icône du launcher près de l'horloge, puis « Quitter le launcher ».</span>
+                    }
+                }
+                <div class="inline">
+                    <span>Lignes gardées en mémoire par console</span>
+                    <input class="input narrow" type="number" min="500" max="100000" step="500" @bind="lines" />
+                </div>
+                <div class="btn-row">
+                    @if (Native.IsDesktop) { <button class="btn ghost" @onclick="() => Native.OpenFolder(ProfileManager.ProfilesFolder)">📁 Profils de jeux (JSON)</button> }
+                    <span class="dim small">@(Native.IsDesktop ? "" : "Profils de jeux (JSON) : " + ProfileManager.ProfilesFolder + ". ")Pour ajouter un jeu ou corriger une commande. Clique sur « Actualiser » ensuite.</span>
+                </div>
+            </div>
+                break;
+        }
+
+        @if (Dirty)
+        {
+            <div class="save-bar">
+                <span class="grow">Tu as des modifications non enregistrées.</span>
+                <button class="btn ghost" @onclick="Load">Annuler</button>
+                <button class="btn primary" @onclick="Save">Enregistrer</button>
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    private const string JavaFilter = "java.exe|java.exe;javaw.exe|Exécutables|*.exe";
+    private const string SteamFilter = "steamcmd.exe|steamcmd.exe|Exécutables|*.exe";
+
+    private string root, backup, java, steamcmd, webhook, repo, curseKey, steamKey;
+    private bool testingKey;
+    private bool autoDownload;
+    private bool alerts, alertRam, alertLag, alertDisk, onAlerts;
+    private int alertRamPercent, alertDiskGb;
+    private bool tray, onStart, onStop, onCrash, onPlayers;
+    private bool startWithWindows = WindowsStartup.IsEnabled;
+
+    private void ToggleStartup(ChangeEventArgs e)
+    {
+        bool on = e.Value is bool b && b;
+        string error = WindowsStartup.Set(on);
+        if (error != null) { Toasts.Error("Impossible de changer le démarrage avec Windows : " + error); return; }
+        startWithWindows = on;
+        Toasts.Success(on ? "Le launcher se lancera en arrière-plan à l'ouverture de ta session." : "Le launcher ne se lancera plus avec Windows.");
+    }
+    private int lines;
+    private List<JavaInstall> javas;
+
+    private class TabInfo
+    {
+        public string Id, Icon, Name, Sub, Description;
+        public TabInfo(string id, string icon, string name, string sub, string description) { Id = id; Icon = icon; Name = name; Sub = sub; Description = description; }
+    }
+
+    private List<TabInfo> Tabs
+    {
+        get
+        {
+            var list = new List<TabInfo>
+            {
+                new TabInfo("general", "⚙", "Général", "Langue, fenêtre, console", "La langue du launcher, son comportement au démarrage et la console des serveurs."),
+                new TabInfo("folders", "📁", "Dossiers et sauvegardes", "Emplacements, copies, disque", "Où sont rangés les serveurs et les sauvegardes, les copies vers un autre endroit, et la place prise sur le disque."),
+                new TabInfo("java", "☕", "Java et Steam", "Java, SteamCMD", "Le Java utilisé par les serveurs Minecraft et l'outil qui installe les jeux Steam."),
+                new TabInfo("mods", "🧩", "Mods et plugins", "Clés CurseForge et Steam", "Les clés facultatives pour chercher des mods sur CurseForge et dans le Workshop Steam."),
+                new TabInfo("alerts", "🔔", "Alertes", "Mémoire, lag, disque", "Ce qui déclenche une alerte : elles s'affichent dans la cloche, en notification et sur Discord."),
+                new TabInfo("discord", "💬", "Discord", "Bot et notifications", "Gérer les serveurs depuis Discord, et recevoir les démarrages, arrêts et crashs dans un salon."),
+                new TabInfo("network", "🌍", "Accès depuis Internet", "Tunnel playit.gg", "Rendre les serveurs joignables depuis Internet sans ouvrir de port sur la box."),
+                new TabInfo("updates", "⬆", "Mises à jour", "Version " + UpdateService.CurrentVersion, "La version du launcher et la façon dont il se met à jour."),
+            };
+            if (HasExtensionSettings) list.Add(new TabInfo("extensions", "🧱", "Extensions", "Réglages des extensions", "Les réglages ajoutés par les extensions installées."));
+            return list;
+        }
+    }
+
+    private bool HasExtensionSettings
+    {
+        get
+        {
+            var m = Services.GetService(typeof(Launcher_Serveur.Core.Extensions.ExtensionManager)) as Launcher_Serveur.Core.Extensions.ExtensionManager;
+            return m != null && m.Ui.Any(c => c.Slot == Launcher_Serveur.Sdk.UiSlot.Settings);
+        }
+    }
+
+    private string Tab => Tabs.Any(t => t.Id == State.SettingsTab) ? State.SettingsTab : "general";
+    private TabInfo Current => Tabs.First(t => t.Id == Tab);
+    private void SelectTab(string id) { State.SettingsTab = id; }
+
+    /// <summary>Un champ a changé depuis le dernier enregistrement.</summary>
+    private bool Dirty =>
+        (root ?? "").Trim() != (App.RootFolder ?? "") || (backup ?? "").Trim() != (App.BackupFolder ?? "") ||
+        (java ?? "").Trim() != (App.JavaPath ?? "") || (steamcmd ?? "").Trim() != (App.SteamCmdPath ?? "") ||
+        (webhook ?? "").Trim() != (App.DiscordWebhook ?? "") || tray != App.MinimizeToTray || lines != App.MaxConsoleLines ||
+        onStart != App.DiscordOnStart || onStop != App.DiscordOnStop || onCrash != App.DiscordOnCrash || onPlayers != App.DiscordOnPlayers ||
+        (repo ?? "").Trim().TrimEnd('/') != (App.UpdateRepoUrl ?? "") || autoDownload != App.AutoDownloadUpdates ||
+        (curseKey ?? "").Trim() != (App.CurseForgeApiKey ?? "") || (steamKey ?? "").Trim() != (App.SteamWebApiKey ?? "") ||
+        alerts != App.AlertsEnabled || alertRam != App.AlertOnRam || alertLag != App.AlertOnLag || alertDisk != App.AlertOnDisk ||
+        alertRamPercent != App.AlertRamPercent || alertDiskGb != App.AlertDiskGb || onAlerts != App.DiscordOnAlerts;
+
+    private void OnState() => InvokeAsync(StateHasChanged);
+
+    protected override void OnInitialized()
+    {
+        State.Changed += OnState;
+        Load();
+        Updates.Changed += OnUpdatesChanged;
+    }
+
+    /// <summary>Remet les champs aux valeurs enregistrées (aussi le bouton « Annuler »).</summary>
+    private void Load()
+    {
+        root = App.RootFolder; backup = App.BackupFolder; java = App.JavaPath; steamcmd = App.SteamCmdPath;
+        webhook = App.DiscordWebhook; tray = App.MinimizeToTray; lines = App.MaxConsoleLines;
+        onStart = App.DiscordOnStart; onStop = App.DiscordOnStop; onCrash = App.DiscordOnCrash; onPlayers = App.DiscordOnPlayers;
+        repo = App.UpdateRepoUrl; autoDownload = App.AutoDownloadUpdates; curseKey = App.CurseForgeApiKey; steamKey = App.SteamWebApiKey;
+        alerts = App.AlertsEnabled; alertRam = App.AlertOnRam; alertLag = App.AlertOnLag; alertDisk = App.AlertOnDisk;
+        alertRamPercent = App.AlertRamPercent; alertDiskGb = App.AlertDiskGb; onAlerts = App.DiscordOnAlerts;
+    }
+
+    private void OnUpdatesChanged() => InvokeAsync(StateHasChanged);
+    public void Dispose() { Updates.Changed -= OnUpdatesChanged; State.Changed -= OnState; }
+
+    private async Task CheckUpdates()
+    {
+        SaveUpdateSettings();
+        await Updates.CheckAsync(false);
+    }
+
+    private void SaveUpdateSettings()
+    {
+        string r = (repo ?? "").Trim().TrimEnd('/');
+        if (r.EndsWith(".git")) r = r.Substring(0, r.Length - 4);
+        repo = r;
+        App.UpdateRepoUrl = r;
+        App.AutoDownloadUpdates = autoDownload;
+        App.Save();
+    }
+
+    private void SaveAlertSettings()
+    {
+        App.AlertsEnabled = alerts; App.AlertOnRam = alertRam; App.AlertOnLag = alertLag; App.AlertOnDisk = alertDisk;
+        App.AlertRamPercent = Math.Max(2, Math.Min(50, alertRamPercent));
+        App.AlertDiskGb = Math.Max(1, Math.Min(1000, alertDiskGb));
+        App.DiscordOnAlerts = onAlerts;
+    }
+
+    private void TestAlert()
+    {
+        SaveAlertSettings();
+        App.Save();
+        Local.Alerts?.RaiseTest(null);
+    }
+
+    private async Task TestCurseKey()
+    {
+        testingKey = true;
+        try
+        {
+            await AddonSources.TestCurseForgeKeyAsync(curseKey);
+            App.CurseForgeApiKey = curseKey.Trim();
+            App.Save();
+            Toasts.Success("Clé CurseForge valide et enregistrée !");
+        }
+        catch (Exception ex) { Toasts.Error(ex is InvalidOperationException ? ex.Message : "Test impossible (Internet ?) : " + ex.Message); }
+        finally { testingKey = false; }
+    }
+
+    private Task InstallUpdate() => UpdateActions.RestartAndInstallAsync(Updates, Manager, Dialogs, Toasts);
+
+    private void Pick(ref string target, bool folder, string filter)
+    {
+        string result = folder ? Native.PickFolder("Choisis un dossier", target) : Native.PickFile("Choisis un fichier", filter);
+        if (result != null) target = result;
+    }
+
+    private async Task ShowJavas()
+    {
+        javas = await Task.Run(() => JavaLocator.GetAll(true));
+    }
+
+    private async Task TestDiscord()
+    {
+        bool ok = await Network.SendDiscordAsync(webhook, "✅ Le Launcher de serveurs est bien connecté à ce salon !");
+        if (ok) Toasts.Success("Message envoyé sur Discord !"); else Toasts.Error("Échec : vérifie l'URL du webhook.");
+    }
+
+    private void Save()
+    {
+        bool rootChanged = (root ?? "").Trim() != (App.RootFolder ?? "");
+        if (rootChanged && !string.IsNullOrWhiteSpace(root) && !System.IO.Directory.Exists(root.Trim()))
+        {
+            Toasts.Error("Le dossier des serveurs n'existe pas.");
+            return;
+        }
+        App.BackupFolder = (backup ?? "").Trim();
+        App.JavaPath = (java ?? "").Trim();
+        App.SteamCmdPath = (steamcmd ?? "").Trim();
+        App.DiscordWebhook = (webhook ?? "").Trim();
+        App.CurseForgeApiKey = (curseKey ?? "").Trim();
+        App.SteamWebApiKey = (steamKey ?? "").Trim();
+        App.MinimizeToTray = tray;
+        App.MaxConsoleLines = Math.Max(500, Math.Min(100000, lines));
+        App.DiscordOnStart = onStart; App.DiscordOnStop = onStop; App.DiscordOnCrash = onCrash; App.DiscordOnPlayers = onPlayers;
+        SaveUpdateSettings();
+        SaveAlertSettings();
+        if (rootChanged) Manager.SetRootFolder((root ?? "").Trim());
+        else App.Save();
+        Toasts.Success("Paramètres enregistrés.");
+    }
+}

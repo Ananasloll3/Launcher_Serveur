@@ -1,0 +1,155 @@
+@implements IDisposable
+@inject DialogService Dialogs
+@inject ToastService Toasts
+@inject RemoteHost RemoteHost
+
+<div class="card stack">
+    <div class="card-title">
+        <h3 class="grow">👥 Personnes</h3>
+        <button class="btn green" @onclick="() => inviting = true">＋ Inviter quelqu'un</button>
+        <button class="btn ghost small" @onclick="Load">Actualiser</button>
+    </div>
+    @if (users == null) { <div class="dim">Chargement…</div> }
+    else if (users.Users.Count == 0)
+    {
+        <div class="dim">Personne pour l'instant. Invite quelqu'un : il recevra un code à coller dans son launcher.</div>
+    }
+    else
+    {
+        <div class="list">
+            @foreach (var u in users.Users)
+            {
+                var user = u;
+                <div class="row">
+                    <div class="main-col">
+                        <div class="inline">
+                            <b>@u.Name</b>
+                            <span class="badge role">@Roles.Label(Roles.Parse(u.Role))</span>
+                            @if (u.Online) { <span class="badge online">● Connecté</span> }
+                            @if (u.TwoFactor) { <span class="badge st-Running" title="@RecoveryText(u)">🔐 Double authentification</span> }
+                            else if (u.TwoFactorRequired) { <span class="badge st-Updating" title="Elle sera mise en place à sa prochaine connexion à l'interface web">🔐 À mettre en place</span> }
+                        </div>
+                        <span class="dim small">
+                            @RightsSummary(u)
+                            · Dernière connexion : @u.LastSeen@(string.IsNullOrEmpty(u.LastAddress) ? "" : " (" + u.LastAddress + ")")
+                        </span>
+                    </div>
+                    <div class="btn-row">
+                        <button class="btn ghost small" @onclick="() => editing = user">Droits</button>
+                        <button class="btn ghost small" @onclick="() => Regenerate(user)">Nouveau code</button>
+                        @if (u.TwoFactor) { <button class="btn ghost small" title="Téléphone perdu : la double authentification sera refaite à sa prochaine connexion" @onclick="() => ResetTwoFactor(user)">🔐 Réinitialiser</button> }
+                        <button class="btn red small" @onclick="() => Delete(user)">Retirer</button>
+                    </div>
+                </div>
+            }
+        </div>
+    }
+    <div class="dim small">Les droits sont vérifiés à chaque action et s'appliquent tout de suite. Retirer quelqu'un le déconnecte immédiatement.</div>
+</div>
+
+@if (inviting && users != null)
+{
+    <InviteDialog ServerNames="users.ServerNames" OnSave="Invite" OnCancel="() => inviting = false" />
+}
+@if (editing != null && users != null)
+{
+    <InviteDialog Title="@("Droits de " + editing.Name)" ServerNames="users.ServerNames" InitialName="@editing.Name" NameEditable="false"
+                  InitialRole="Roles.Parse(editing.Role)" InitialAll="editing.AllServers" InitialServers="editing.Servers"
+                  InitialServerRoles="editing.ServerRoles" InitialCommands="editing.AllowedCommands"
+                  OnSave="SaveRights" OnCancel="() => editing = null" />
+}
+
+@code {
+    [Parameter] public IServerHost Host { get; set; }
+
+    private UsersVm users;
+    private bool inviting;
+    private UserVm editing;
+    private IServerHost loadedFor;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Host == loadedFor) return;
+        loadedFor = Host;
+        await Load();
+    }
+
+    protected override void OnInitialized() => RemoteHost.SessionsChanged += OnSessions;
+    private void OnSessions() { if (!Host.IsRemote) InvokeAsync(Load); }
+    public void Dispose() => RemoteHost.SessionsChanged -= OnSessions;
+
+    private async Task Load()
+    {
+        try { users = await Host.UsersAsync(); StateHasChanged(); }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    private async Task Invite(InviteDialog.Result r)
+    {
+        try
+        {
+            string code = await Host.CreateUserAsync(r.Name, r.Role, r.AllServers, r.Servers, r.ServerRoles, r.AllowedCommands);
+            inviting = false;
+            await Load();
+            await Dialogs.ShowCode(r.Name, code);
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    private async Task SaveRights(InviteDialog.Result r)
+    {
+        try
+        {
+            await Host.SetUserAsync(editing.Id, r.Role, r.AllServers, r.Servers, r.ServerRoles, r.AllowedCommands);
+            editing = null;
+            await Load();
+            Toasts.Success("Droits mis à jour.");
+        }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    /// <summary>« Survie : Modérateur · Créatif : Lecteur · autres : pas d'accès · commandes : say, kick »</summary>
+    private static string RightsSummary(UserVm u)
+    {
+        var role = Roles.Parse(u.Role);
+        if (role == RemoteRole.Owner) return "Tous les serveurs";
+        var parts = new List<string>();
+        foreach (var kv in u.ServerRoles ?? new Dictionary<string, string>())
+            parts.Add(kv.Key + " : " + (kv.Value == RemoteUser.NoAccess ? "pas d'accès" : Roles.Label(Roles.Parse(kv.Value))));
+        string text;
+        if (u.AllServers) text = parts.Count == 0 ? "Tous les serveurs" : string.Join(" · ", parts) + " · autres : " + Roles.Label(role);
+        else
+        {
+            var main = u.Servers.Select(s => s + (parts.Count > 0 ? " : " + Roles.Label(role) : "")).ToList();
+            text = string.Join(" · ", main.Concat(parts));
+            if (text.Length == 0) text = "Aucun serveur";
+        }
+        if (u.AllowedCommands != null && u.AllowedCommands.Count > 0) text += " · commandes : " + string.Join(", ", u.AllowedCommands);
+        return text;
+    }
+
+    private async Task Regenerate(UserVm u)
+    {
+        if (!await Dialogs.Confirm("Nouveau code", "Créer un nouveau code pour " + u.Name + " ?\nL'ancien ne marchera plus et " + u.Name + " sera déconnecté.", "Créer un nouveau code")) return;
+        try { string code = await Host.RegenerateCodeAsync(u.Id); await Dialogs.ShowCode(u.Name, code); }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    private static string RecoveryText(UserVm u) => u.RecoveryLeft == 1 ? "1 code de secours restant" : u.RecoveryLeft + " codes de secours restants";
+
+    private async Task ResetTwoFactor(UserVm u)
+    {
+        if (!await Dialogs.Confirm("Réinitialiser la double authentification",
+                "À utiliser si " + u.Name + " a perdu son téléphone et ses codes de secours.\nIl ou elle sera déconnecté(e) de l'interface web et devra scanner un nouveau QR code à la prochaine connexion.",
+                "Réinitialiser")) return;
+        try { await Host.ResetTwoFactorAsync(u.Id); await Load(); Toasts.Success("Double authentification réinitialisée pour " + u.Name + "."); }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    private async Task Delete(UserVm u)
+    {
+        if (!await Dialogs.Confirm("Retirer l'accès", "Retirer l'accès de " + u.Name + " ? Son code ne marchera plus.", "Retirer", true)) return;
+        try { await Host.DeleteUserAsync(u.Id); await Load(); }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+}

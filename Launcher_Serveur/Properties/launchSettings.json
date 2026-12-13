@@ -1,0 +1,15 @@
+{
+  "profiles": {
+    "Launcher (fenêtre)": {
+      "commandName": "Project"
+    },
+    "Moteur seul (pour déboguer le moteur)": {
+      "commandName": "Project",
+      "commandLineArgs": "--moteur"
+    },
+    "Mode de secours (tout dans la fenêtre)": {
+      "commandName": "Project",
+      "commandLineArgs": "--secours"
+    }
+  }
+}

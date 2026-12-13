@@ -1,0 +1,49 @@
+@* Bandeau discret en haut quand une nouvelle version du launcher est disponible ou prête *@
+@implements IDisposable
+@inject UpdateService Updates
+@inject ServerManager Manager
+@inject DialogService Dialogs
+@inject ToastService Toasts
+@inject AppState State
+
+@if (!hidden && (Updates.Status == UpdateStatus.Available || Updates.Status == UpdateStatus.Downloading || Updates.Status == UpdateStatus.Ready))
+{
+    <div class="update-banner">
+        <span class="icon">🎉</span>
+        <span class="text">
+            @if (Updates.Status == UpdateStatus.Ready)
+            {
+                <b>Nouvelle version @Updates.NewVersion prête !</b> <span>Elle s'installera à la fermeture du launcher, ou maintenant :</span>
+            }
+            else if (Updates.Status == UpdateStatus.Downloading)
+            {
+                <b>Téléchargement de la version @Updates.NewVersion… @Updates.Progress %</b>
+            }
+            else
+            {
+                <b>La version @Updates.NewVersion du launcher est disponible.</b>
+            }
+        </span>
+        @if (Updates.Status == UpdateStatus.Ready)
+        {
+            <button class="btn green small" @onclick="Install">Redémarrer et installer</button>
+        }
+        else if (Updates.Status == UpdateStatus.Available)
+        {
+            <button class="btn green small" @onclick="Download">Télécharger</button>
+        }
+        <button class="btn ghost small" @onclick='() => State.ShowSettings("updates")'>Détails</button>
+        <button class="close" title="Plus tard" @onclick="() => hidden = true">✕</button>
+    </div>
+}
+
+@code {
+    private bool hidden;
+
+    protected override void OnInitialized() => Updates.Changed += OnChanged;
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+    public void Dispose() => Updates.Changed -= OnChanged;
+
+    private Task Download() => Updates.DownloadAsync();
+    private Task Install() => UpdateActions.RestartAndInstallAsync(Updates, Manager, Dialogs, Toasts);
+}

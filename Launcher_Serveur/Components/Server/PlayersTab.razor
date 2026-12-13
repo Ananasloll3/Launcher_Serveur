@@ -1,0 +1,96 @@
+@inject ToastService Toasts
+@inject DialogService Dialogs
+
+<div class="players">
+    <div class="card">
+        <div class="card-title"><h2>Connectés</h2><span class="badge">@Summary.PlayerCount</span></div>
+        @if (Summary.Players.Count == 0)
+        {
+            <div class="dim small">@(Summary.Alive ? "Personne pour l'instant." : "Le serveur est arrêté.")</div>
+        }
+        <div class="player-list">
+            @foreach (var p in Summary.Players)
+            {
+                var name = p;
+                <div class="player @(player == name ? "active" : "")" @onclick="() => player = name">
+                    <div class="avatar">@(name.Length > 0 ? name.Substring(0, 1).ToUpperInvariant() : "?")</div>
+                    <div class="grow ellipsis">@name</div>
+                </div>
+            }
+        </div>
+        @if (Summary.PlayerCount > Summary.Players.Count)
+        {
+            <div class="dim small" style="margin-top:8px">+ @(Summary.PlayerCount - Summary.Players.Count) joueur(s) sans nom connu</div>
+        }
+    </div>
+
+    <div class="stack">
+        @if (Details != null && Details.PlayerActions.Count > 0)
+        {
+            <div class="card stack">
+                <div class="field">
+                    <label>Joueur</label>
+                    <input class="input" placeholder="Choisis dans la liste ou tape un pseudo (même hors ligne)" @bind="player" @bind:event="oninput" />
+                </div>
+                <div class="btn-row">
+                    @foreach (var a in Details.PlayerActions)
+                    {
+                        var action = a;
+                        bool danger = action.StartsWith("Bannir") || action.StartsWith("Expulser");
+                        <button class="btn @(danger ? "red" : "ghost") small" disabled="@(!Can(RemoteRole.Moderator) || !Summary.Alive)" @onclick="() => Act(action)">@action</button>
+                    }
+                </div>
+            </div>
+        }
+
+        @if (Summary.HasSay)
+        {
+            <div class="card stack">
+                <div class="field">
+                    <label>Message à tous les joueurs</label>
+                    <div class="inline">
+                        <input class="input grow" @bind="message" @bind:event="oninput" @onkeydown="SayKey" disabled="@(!Can(RemoteRole.Moderator))" />
+                        <button class="btn primary" disabled="@(!Can(RemoteRole.Moderator) || !Summary.Alive)" @onclick="Say">Envoyer</button>
+                    </div>
+                </div>
+            </div>
+        }
+
+        @if (Details != null) { <div class="notice">@Details.PlayersInfo</div> }
+        @if (!Can(RemoteRole.Moderator)) { <div class="notice warn">Ton rôle (Lecteur) permet seulement de voir les joueurs.</div> }
+    </div>
+</div>
+
+@code {
+    [Parameter] public IServerHost Host { get; set; }
+    [Parameter] public string ServerName { get; set; }
+    [Parameter] public ServerVm Summary { get; set; }
+    [Parameter] public DetailsVm Details { get; set; }
+
+    private string player = "";
+    private string message = "";
+
+    [CascadingParameter(Name = "ServerRole")] public RemoteRole? ServerRole { get; set; }
+    private bool Can(RemoteRole r) => (ServerRole ?? Host.Role) >= r;
+
+    private async Task Act(string action)
+    {
+        string p = (player ?? "").Trim();
+        if (p.Length == 0) { Toasts.Show("Choisis ou tape un joueur d'abord.", "warning"); return; }
+        if (action.StartsWith("Bannir") && !await Dialogs.Confirm("Bannir", "Bannir " + p + " ?", "Bannir", true)) return;
+        try { await Host.PlayerActionAsync(ServerName, action, p); Toasts.Success(action + " → " + p); }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    private async Task Say()
+    {
+        if (string.IsNullOrWhiteSpace(message)) return;
+        try { await Host.SayAsync(ServerName, message.Trim()); message = ""; Toasts.Success("Message envoyé."); }
+        catch (Exception ex) { Toasts.Error(ex); }
+    }
+
+    private async Task SayKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") await Say();
+    }
+}

@@ -1,0 +1,81 @@
+@* Emplacement où les extensions ajoutent leur interface (panneaux, onglets, cartes) *@
+@using Launcher_Serveur.Core.Extensions
+@using Launcher_Serveur.Sdk
+@implements IDisposable
+@inject IServiceProvider Services
+
+@if (manager != null && (Host == null || !Host.IsRemote))
+{
+    @foreach (var c in Visible())
+    {
+        var item = c;
+        if (item.IsView)
+        {
+            <ExtensionView @key="item" Item="item" ServerName="@ServerName" />
+            continue;
+        }
+        <ErrorBoundary @key="item">
+            <ChildContent>
+                <DynamicComponent Type="item.Component" Parameters="ParametersFor(item.Component)" />
+            </ChildContent>
+            <ErrorContent>
+                <div class="notice">L'extension « @manager.NameOf(item.ExtensionId) » a rencontré une erreur ici. Le reste du launcher n'est pas touché.</div>
+            </ErrorContent>
+        </ErrorBoundary>
+    }
+}
+
+@code {
+    [Parameter] public UiSlot Slot { get; set; }
+    /// <summary>Pages serveur : nom du serveur.</summary>
+    [Parameter] public string ServerName { get; set; }
+    /// <summary>Pages serveur : hôte (les extensions ne s'affichent que pour les serveurs de cette machine).</summary>
+    [Parameter] public IServerHost Host { get; set; }
+    /// <summary>Onglets : seulement celui-ci.</summary>
+    [Parameter] public string Title { get; set; }
+
+    private ExtensionManager manager;
+
+    protected override void OnInitialized()
+    {
+        manager = Services.GetService(typeof(ExtensionManager)) as ExtensionManager;
+        if (manager != null) manager.Changed += OnChanged;
+    }
+
+    public void Dispose() { if (manager != null) manager.Changed -= OnChanged; }
+    private void OnChanged() { InvokeAsync(StateHasChanged); }
+
+    private IEnumerable<UiContribution> Visible()
+    {
+        return Matching(manager, Slot, ServerName).Where(c => Title == null || c.Title == Title);
+    }
+
+    private static IEnumerable<UiContribution> Matching(ExtensionManager m, UiSlot slot, string serverName)
+    {
+        foreach (var c in m.Ui.Where(c => c.Slot == slot))
+        {
+            if (c.When != null && serverName != null)
+            {
+                var ctx = m.ContextFor(c.ExtensionId, serverName);
+                bool show;
+                try { show = ctx != null && c.When(ctx); } catch { show = false; }
+                if (!show) continue;
+            }
+            yield return c;
+        }
+    }
+
+    /// <summary>Titres des onglets ajoutés par les extensions pour ce serveur.</summary>
+    public static List<string> Titles(ExtensionManager m, UiSlot slot, string serverName)
+    {
+        return Matching(m, slot, serverName).Where(c => !string.IsNullOrEmpty(c.Title)).Select(c => c.Title).Distinct().ToList();
+    }
+
+    private IDictionary<string, object> ParametersFor(Type component)
+    {
+        var p = new Dictionary<string, object>();
+        var prop = component.GetProperty("ServerName");
+        if (ServerName != null && prop != null && prop.GetCustomAttributes(typeof(ParameterAttribute), true).Length > 0) p["ServerName"] = ServerName;
+        return p;
+    }
+}
