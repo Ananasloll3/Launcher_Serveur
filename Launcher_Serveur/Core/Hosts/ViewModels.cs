@@ -13,6 +13,10 @@ namespace Launcher_Serveur.Core.Hosts
         public string StateText { get; set; }
         public double Cpu { get; set; }
         public long Ram { get; set; }
+        /// <summary>Ticks par seconde (Minecraft : 20 = parfait), null si inconnu.</summary>
+        public double? Tps { get; set; }
+        /// <summary>Temps moyen d'un tick en ms (au-delà de 50 ms, le serveur rame), null si inconnu.</summary>
+        public double? Mspt { get; set; }
         public int PlayerCount { get; set; }
         public List<string> Players { get; set; } = new List<string>();
         public bool TracksPlayers { get; set; }
@@ -214,6 +218,8 @@ namespace Launcher_Serveur.Core.Hosts
     {
         public double Cpu { get; set; }
         public long Ram { get; set; }
+        /// <summary>Ticks par seconde (Minecraft), null si inconnu.</summary>
+        public double? Tps { get; set; }
     }
 
     public class StartCheckVm

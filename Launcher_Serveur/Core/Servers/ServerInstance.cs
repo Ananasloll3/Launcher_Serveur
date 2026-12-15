@@ -19,6 +19,8 @@ namespace Launcher_Serveur.Core.Servers
     {
         public double Cpu;
         public long Ram;
+        /// <summary>Ticks par seconde du jeu (Minecraft), null si inconnu.</summary>
+        public double? Tps;
     }
 
     public class ConsoleLine
@@ -1125,7 +1127,7 @@ namespace Launcher_Serveur.Core.Servers
                 p.ErrorDataReceived += (s, e) => OnOutput(e.Data, true);
                 p.Exited += (s, e) => OnExited(p);
 
-                SetState(ServerState.Starting);
+                tickFailures = 0; Tps = null; Mspt = null; SetState(ServerState.Starting);
                 p.Start();
                 process = p;
                 RememberProcess(p);
@@ -1163,6 +1165,7 @@ namespace Launcher_Serveur.Core.Servers
         private void OnOutput(string line, bool isError)
         {
             if (line == null) return;
+            if (SwallowQuiet(line)) return;
             Emit(line, isError ? LineKind.Error : LineKind.Output);
             // Les codes couleur (ANSI, §) gêneraient la détection
             line = ConsoleText.Strip(line);
@@ -1173,6 +1176,145 @@ namespace Launcher_Serveur.Core.Servers
                 Notify(NotifyKind.Started, Name + " est en ligne");
             }
             DetectPlayers(line);
+        }
+
+        // ───────────────────────── Questions discrètes au jeu ─────────────────────────
+
+        private class QuietQuery
+        {
+            public Regex Match;
+            public int Expected;
+            public List<string> Lines = new List<string>();
+            public DateTime Until;
+            public TaskCompletionSource<List<string>> Done = new TaskCompletionSource<List<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        private readonly List<QuietQuery> quietQueries = new List<QuietQuery>();
+
+        /// <summary>
+        /// Envoie une commande au jeu sans l'afficher, et récupère les lignes de réponse qui correspondent à <paramref name="match"/>
+        /// (elles ne sont pas montrées dans la console). Retourne les lignes reçues avant le délai, sans les codes couleur.
+        /// </summary>
+        public async Task<List<string>> QueryQuietAsync(string command, Regex match, int expectedLines, int timeoutMs = 2000)
+        {
+            var p = process;
+            if (p == null || !IsProcessAlive || (Profile.Rcon != null && Profile.Rcon.UseForCommands)) return new List<string>();
+            var q = new QuietQuery { Match = match, Expected = Math.Max(1, expectedLines), Until = DateTime.Now.AddMilliseconds(timeoutMs) };
+            lock (quietQueries) quietQueries.Add(q);
+            try
+            {
+                lock (p) { p.StandardInput.WriteLine(command); p.StandardInput.Flush(); }
+                var finished = await Task.WhenAny(q.Done.Task, Task.Delay(timeoutMs));
+                lock (q.Lines) return q.Lines.ToList();
+            }
+            catch { lock (q.Lines) return q.Lines.ToList(); }
+            finally { lock (quietQueries) quietQueries.Remove(q); }
+        }
+
+        private bool SwallowQuiet(string raw)
+        {
+            if (quietQueries.Count == 0) return false;
+            string clean = ConsoleText.Strip(raw);
+            lock (quietQueries)
+            {
+                foreach (var q in quietQueries)
+                {
+                    if (DateTime.Now > q.Until || !q.Match.IsMatch(clean)) continue;
+                    lock (q.Lines)
+                    {
+                        q.Lines.Add(clean);
+                        if (q.Lines.Count >= q.Expected) q.Done.TrySetResult(q.Lines);
+                    }
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // ───────────────────────── TPS (Minecraft Java) ─────────────────────────
+
+        /// <summary>Ticks par seconde (20 = parfait), mis à jour toutes les 10 s quand le serveur tourne. null si inconnu.</summary>
+        public double? Tps { get; private set; }
+        /// <summary>Temps moyen d'un tick en millisecondes (au-delà de 50 ms, le serveur rame).</summary>
+        public double? Mspt { get; private set; }
+        private DateTime tickAt;
+        private int tickPollCount;
+        private bool tickBusy;
+        private int tickFailures;
+
+        /// <summary>Le TPS s'il a moins de 30 secondes.</summary>
+        public double? TpsFresh { get { return (DateTime.Now - tickAt).TotalSeconds < 30 ? Tps : null; } }
+        public double? MsptFresh { get { return (DateTime.Now - tickAt).TotalSeconds < 30 ? Mspt : null; } }
+
+        private static readonly Regex TickQueryLines = new Regex(@"(The game is (running normally|frozen|sprinting)|Game is (frozen|sprinting)|Target tick rate: |Average time per tick: |Percentiles: P50: )");
+        private static readonly Regex TickAverage = new Regex(@"Average time per tick: (\d+(?:[.,]\d+)?)\s*ms");
+        private static readonly Regex TickTarget = new Regex(@"Target tick rate: (\d+(?:[.,]\d+)?)");
+        private static readonly Regex PaperTpsLine = new Regex(@"TPS from last 1m, 5m, 15m: \*?(\d+(?:[.,]\d+)?)");
+
+        private static double ParseNum(string v)
+        {
+            double d;
+            return double.TryParse(v.Replace(',', '.'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out d) ? d : 0;
+        }
+
+        /// <summary>
+        /// Demande le TPS au jeu sans rien afficher : « tick query » (Minecraft 1.20.3 et plus, tous les serveurs),
+        /// sinon « tps » (Paper, Purpur, Spigot).
+        /// </summary>
+        private async Task PollTickAsync()
+        {
+            if (tickBusy || tickFailures >= 6 || !Profile.UsesJava || !string.Equals(Profile.JavaVersionSource, "minecraft", StringComparison.OrdinalIgnoreCase)) return;
+            tickBusy = true;
+            try
+            {
+                var info = GetMinecraftInfo();
+                string version = info != null ? info.Version : null;
+                string loader = info != null ? (info.Loader ?? "") : "";
+                bool modern = version != null && ServerUpdater.Compare(version, "1.20.3") >= 0;
+                bool paper = loader.IndexOf("Paper", StringComparison.OrdinalIgnoreCase) >= 0 || loader.IndexOf("Purpur", StringComparison.OrdinalIgnoreCase) >= 0
+                    || loader.IndexOf("Spigot", StringComparison.OrdinalIgnoreCase) >= 0 || loader.IndexOf("Folia", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (loader.IndexOf("Velocity", StringComparison.OrdinalIgnoreCase) >= 0 || loader.IndexOf("Bungee", StringComparison.OrdinalIgnoreCase) >= 0) { tickFailures = 99; return; }
+
+                if (paper)
+                {
+                    var lines = await QueryQuietAsync("tps", PaperTpsLine, 1);
+                    var m = lines.Select(l => PaperTpsLine.Match(l)).FirstOrDefault(x => x.Success);
+                    if (m != null)
+                    {
+                        Tps = Math.Min(20, ParseNum(m.Groups[1].Value));
+                        Mspt = null;
+                        if (modern)
+                        {
+                            var t = await QueryQuietAsync("tick query", TickQueryLines, 4);
+                            var avg = t.Select(l => TickAverage.Match(l)).FirstOrDefault(x => x.Success);
+                            if (avg != null) Mspt = ParseNum(avg.Groups[1].Value);
+                        }
+                        tickAt = DateTime.Now;
+                        tickFailures = 0;
+                        return;
+                    }
+                }
+                else if (modern)
+                {
+                    var t = await QueryQuietAsync("tick query", TickQueryLines, 4);
+                    var avg = t.Select(l => TickAverage.Match(l)).FirstOrDefault(x => x.Success);
+                    if (avg != null)
+                    {
+                        double ms = ParseNum(avg.Groups[1].Value);
+                        var target = t.Select(l => TickTarget.Match(l)).FirstOrDefault(x => x.Success);
+                        double rate = target != null ? ParseNum(target.Groups[1].Value) : 20;
+                        if (rate <= 0) rate = 20;
+                        Mspt = ms;
+                        Tps = ms <= 0 ? rate : Math.Min(rate, 1000.0 / ms);
+                        tickAt = DateTime.Now;
+                        tickFailures = 0;
+                        return;
+                    }
+                }
+                tickFailures++;
+            }
+            catch { tickFailures++; }
+            finally { tickBusy = false; }
         }
 
         // ───────────────────────── Limites de ressources ─────────────────────────
@@ -1451,9 +1593,11 @@ namespace Launcher_Serveur.Core.Servers
             lastCpuSample = now;
             lastCpuTime = cpu;
             RamBytes = ram;
+            // TPS : demandé au jeu toutes les 10 secondes
+            if (State == ServerState.Running && ++tickPollCount % 5 == 1) { var ignored = PollTickAsync(); }
             lock (statHistory)
             {
-                statHistory.Add(new StatSample { Cpu = CpuPercent, Ram = ram });
+                statHistory.Add(new StatSample { Cpu = CpuPercent, Ram = ram, Tps = TpsFresh });
                 if (statHistory.Count > StatHistorySize) statHistory.RemoveAt(0);
             }
 

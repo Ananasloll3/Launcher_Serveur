@@ -246,6 +246,7 @@ namespace Launcher_Serveur.Linux
                     v.Alive && v.TracksPlayers ? v.PlayerCount.ToString() : "—",
                     v.Alive ? Math.Round(v.Cpu) + " %" : "—",
                     v.Alive ? Out.Size(v.Ram) : "—",
+                    v.Alive && v.Tps.HasValue ? v.Tps.Value.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) : "—",
                     v.Alive ? Out.Duration(v.UptimeSeconds) : "—",
                     v.Port.HasValue ? v.Port.Value.ToString() : "—",
                 });
@@ -262,7 +263,7 @@ namespace Launcher_Serveur.Linux
             Send(new ControlReply
             {
                 T = "table",
-                Headers = new[] { "SERVEUR", "JEU", "ÉTAT", "JOUEURS", "CPU", "RAM", "DEPUIS", "PORT" },
+                Headers = new[] { "SERVEUR", "JEU", "ÉTAT", "JOUEURS", "CPU", "RAM", "TPS", "DEPUIS", "PORT" },
                 Rows = rows,
             });
             return 0;

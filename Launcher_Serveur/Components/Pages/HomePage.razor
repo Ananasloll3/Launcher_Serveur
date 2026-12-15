@@ -90,6 +90,7 @@ else
                                 {
                                     <span>CPU @s.Cpu.ToString("0") %</span>
                                     <span>RAM @Format.Bytes(s.Ram)</span>
+                                    @if (s.Tps.HasValue) { <span class="tps-chip @(s.Tps.Value >= 18 ? "good" : s.Tps.Value >= 15 ? "meh" : "bad")">TPS <b>@s.Tps.Value.ToString("0.#")</b></span> }
                                     @if (s.TracksPlayers) { <span>👥 @s.PlayerCount</span> }
                                 }
                                 else if (s.Port.HasValue) { <span>Port @s.Port</span> }

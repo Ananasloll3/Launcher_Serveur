@@ -2684,3 +2684,13 @@ Vérification des plugins et mods impossible : {0}. Ils restent tels quels.	Coul
 {0} mods mis à jour.	{0} mods updated.	已更新 {0} 个模组。
 {0} plugins désactivés en attendant une version compatible.	{0} plugins disabled while waiting for a compatible version.	{0} 个插件已停用，等待兼容版本。
 {0} plugins mis à jour.	{0} plugins updated.	已更新 {0} 个插件。
+(!Host.IsRemote || (Can(RemoteRole.Admin) && summary.Alive))		
+(Can(RemoteRole.Admin) && summary.Alive)		
+Les fichiers du serveur dans l'explorateur	The server's files in the file explorer	在文件资源管理器中查看服务器文件
+Si le serveur ne répond plus : il est coupé net, sans sauvegarder	If the server stops responding: it is cut off instantly, without saving	服务器无响应时使用：立即强制关闭，不会保存
+Ticks par seconde : 20 = parfait, en dessous de 15 les joueurs sentent le lag.	Ticks per second: 20 = perfect, below 15 players feel the lag.	每秒刻数：20 = 完美，低于 15 时玩家会感到卡顿。
+Ticks par seconde : 20 = parfait, en dessous de 15 les joueurs sentent le lag. Temps moyen d'un tick : {0} ms (50 ms maximum).	Ticks per second: 20 = perfect, below 15 players feel the lag. Average tick time: {0} ms (50 ms maximum).	每秒刻数：20 = 完美，低于 15 时玩家会感到卡顿。平均每刻耗时：{0} 毫秒（最多 50 毫秒）。
+✖ Forcer l'arrêt (Kill)	✖ Force stop (Kill)	✖ 强制停止（Kill）
+Ticks par seconde : 20 = parfait, en dessous de 15 les joueurs sentent le lag	Ticks per second: 20 = perfect, below 15 players feel the lag	每秒刻数：20 = 完美，低于 15 时玩家会感到卡顿
+Launcher_Serveur/1.0 (contact: zekromlebon@gmail.com)		
+« {0} » tourne à {1} TPS depuis 30 secondes (20 = normal). Les joueurs voient des blocs qui réapparaissent et des monstres qui sautent.\nPistes : donner plus de RAM (onglet Paramètres), baisser « view-distance » / « simulation-distance », prégénérer le monde (onglet Monde), ou retirer un mod/plugin gourmand.	“{0}” has been running at {1} TPS for 30 seconds (20 = normal). Players see blocks reappearing and mobs jumping around.\nIdeas: give it more RAM (Settings tab), lower “view-distance” / “simulation-distance”, pre-generate the world (World tab), or remove a heavy mod/plugin.	“{0}” 已连续 30 秒以 {1} TPS 运行（20 = 正常）。玩家会看到方块重新出现、怪物瞬移。\n建议：增加内存（参数选项卡），降低“view-distance”/“simulation-distance”，预生成世界（世界选项卡），或移除占用资源的模组/插件。

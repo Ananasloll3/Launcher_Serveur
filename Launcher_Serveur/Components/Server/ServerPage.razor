@@ -36,6 +36,10 @@ else
                     {
                         <span>CPU <b>@summary.Cpu.ToString("0") %</b></span>
                         <span>RAM <b>@Format.Bytes(summary.Ram)</b></span>
+                        @if (summary.Tps.HasValue)
+                        {
+                            <span class="tps-chip @TpsClass(summary.Tps.Value)" title="@TpsTitle">TPS <b>@summary.Tps.Value.ToString("0.#")</b></span>
+                        }
                         <span>Lancé depuis <b>@Format.Duration(TimeSpan.FromSeconds(summary.UptimeSeconds))</b></span>
                         @if (summary.TracksPlayers) { <span>Joueurs <b>@summary.PlayerCount</b></span> }
                     }
@@ -47,56 +51,78 @@ else
                 <div class="btn-row stretch">
                     @if (Can(RemoteRole.Moderator))
                     {
-                        <button class="btn green" disabled="@(summary.Active || busy)" @onclick="Start">▶ Démarrer</button>
-                        <button class="btn orange" disabled="@(!summary.Alive || summary.State == "Stopping")" @onclick="() => Run(h => h.StopAsync(ServerName))">■ Arrêter</button>
-                        <button class="btn primary" disabled="@(!summary.Alive || summary.State == "Stopping")" @onclick="() => Run(h => h.RestartAsync(ServerName))">⟳ Redémarrer</button>
-                    }
-                    @if (Can(RemoteRole.Admin))
-                    {
-                        <button class="btn red" disabled="@(!summary.Alive)" @onclick="Kill">✖ Kill</button>
-                    }
-                    @if (Can(RemoteRole.Moderator))
-                    {
+                        @if (!summary.Alive)
+                        {
+                            <button class="btn green" disabled="@(summary.Active || busy)" @onclick="Start">▶ Démarrer</button>
+                        }
+                        else
+                        {
+                            <button class="btn orange" disabled="@(summary.State == "Stopping")" @onclick="() => Run(h => h.StopAsync(ServerName))">■ Arrêter</button>
+                            <button class="btn primary" disabled="@(summary.State == "Stopping")" @onclick="() => Run(h => h.RestartAsync(ServerName))">⟳ Redémarrer</button>
+                        }
                         <button class="btn ghost" disabled="@summary.BackupInProgress" @onclick="Backup">💾 Sauvegarder</button>
                     }
                     @if (!Host.IsRemote)
                     {
-                        @if (Native.IsDesktop) { <button class="btn ghost" @onclick="OpenFolder">📂 Dossier</button> }
                         <button class="btn ghost" @onclick="ShowAddresses">🔗 Adresse</button>
+                    }
+                    @if (!Host.IsRemote || (Can(RemoteRole.Admin) && summary.Alive))
+                    {
                         <div class="dropdown">
                             <button class="btn ghost" @onclick="ToggleMore">Plus ▾</button>
                             @if (moreOpen)
                             {
                                 <div class="dropdown-backdrop" @onclick="() => moreOpen = false"></div>
                                 <div class="dropdown-menu">
-                                    <button @onclick='() => OpenCopy("duplicate")'>
-                                        <b>⧉ Dupliquer ce serveur</b>
-                                        <span>Une copie complète, sous un autre nom, avec des ports libres</span>
-                                    </button>
-                                    <button @onclick='() => OpenCopy("template")'>
-                                        <b>★ Enregistrer comme modèle</b>
-                                        <span>Pour créer d'autres serveurs pareils en un clic (Nouveau serveur → Depuis un modèle)</span>
-                                    </button>
-                                    <button @onclick="OpenExport">
-                                        <b>📦 Exporter le serveur</b>
-                                        <span>Un seul fichier .zip léger à garder ou à envoyer (s'importe dans « Nouveau serveur »)</span>
-                                    </button>
-                                    @if (modServer)
+                                    @if (!Host.IsRemote && Native.IsDesktop)
                                     {
-                                        <button @onclick="() => { moreOpen = false; clientPackOpen = true; }">
-                                            <b>🎮 Modpack des joueurs</b>
-                                            <span>Seulement les mods utiles aux joueurs, pour Modrinth, CurseForge ou à installer à la main</span>
+                                        <button @onclick="() => { moreOpen = false; OpenFolder(); }">
+                                            <b>📂 Ouvrir le dossier</b>
+                                            <span>Les fichiers du serveur dans l'explorateur</span>
                                         </button>
                                     }
-                                    <button @onclick="OpenIconPicker">
-                                        <b>🖼 Changer l'icône</b>
-                                        <span>Une image pour reconnaître ce serveur (aussi affichée dans le jeu pour Minecraft)</span>
-                                    </button>
-                                    <div class="dropdown-sep"></div>
-                                    <button class="danger" @onclick="OpenDelete">
-                                        <b>🗑 Supprimer ce serveur</b>
-                                        <span>Le dossier part dans la Corbeille de Windows</span>
-                                    </button>
+                                    @if (!Host.IsRemote)
+                                    {
+                                        <button @onclick='() => OpenCopy("duplicate")'>
+                                            <b>⧉ Dupliquer ce serveur</b>
+                                            <span>Une copie complète, sous un autre nom, avec des ports libres</span>
+                                        </button>
+                                        <button @onclick='() => OpenCopy("template")'>
+                                            <b>★ Enregistrer comme modèle</b>
+                                            <span>Pour créer d'autres serveurs pareils en un clic (Nouveau serveur → Depuis un modèle)</span>
+                                        </button>
+                                        <button @onclick="OpenExport">
+                                            <b>📦 Exporter le serveur</b>
+                                            <span>Un seul fichier .zip léger à garder ou à envoyer (s'importe dans « Nouveau serveur »)</span>
+                                        </button>
+                                        @if (modServer)
+                                        {
+                                            <button @onclick="() => { moreOpen = false; clientPackOpen = true; }">
+                                                <b>🎮 Modpack des joueurs</b>
+                                                <span>Seulement les mods utiles aux joueurs, pour Modrinth, CurseForge ou à installer à la main</span>
+                                            </button>
+                                        }
+                                        <button @onclick="OpenIconPicker">
+                                            <b>🖼 Changer l'icône</b>
+                                            <span>Une image pour reconnaître ce serveur (aussi affichée dans le jeu pour Minecraft)</span>
+                                        </button>
+                                    }
+                                    @if (Can(RemoteRole.Admin) && summary.Alive)
+                                    {
+                                        <div class="dropdown-sep"></div>
+                                        <button class="danger" @onclick="async () => { moreOpen = false; await Kill(); }">
+                                            <b>✖ Forcer l'arrêt (Kill)</b>
+                                            <span>Si le serveur ne répond plus : il est coupé net, sans sauvegarder</span>
+                                        </button>
+                                    }
+                                    @if (!Host.IsRemote)
+                                    {
+                                        <div class="dropdown-sep"></div>
+                                        <button class="danger" @onclick="OpenDelete">
+                                            <b>🗑 Supprimer ce serveur</b>
+                                            <span>Le dossier part dans la Corbeille de Windows</span>
+                                        </button>
+                                    }
                                 </div>
                             }
                         </div>
@@ -764,4 +790,9 @@ else
     {
         if (Native.Copy(value)) Toasts.Success("Adresse copiée : " + value);
     }
+
+    private static string TpsClass(double tps) => tps >= 18 ? "good" : tps >= 15 ? "meh" : "bad";
+    private string TpsTitle => summary.Mspt.HasValue
+        ? "Ticks par seconde : 20 = parfait, en dessous de 15 les joueurs sentent le lag. Temps moyen d'un tick : " + summary.Mspt.Value.ToString("0.#") + " ms (50 ms maximum)."
+        : "Ticks par seconde : 20 = parfait, en dessous de 15 les joueurs sentent le lag.";
 }

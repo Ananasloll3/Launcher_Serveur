@@ -25,6 +25,8 @@ namespace Launcher_Serveur.Core.Servers
         private readonly List<AlertVm> alerts = new List<AlertVm>();
         private readonly Dictionary<string, DateTime> lastRaised = new Dictionary<string, DateTime>();
         private readonly Dictionary<string, List<DateTime>> lagTimes = new Dictionary<string, List<DateTime>>();
+        /// <summary>Nombre de vérifications de suite où le TPS était bas, par serveur.</summary>
+        private readonly Dictionary<string, int> lowTps = new Dictionary<string, int>();
         private readonly Dictionary<string, List<DateTime>> crashTimes = new Dictionary<string, List<DateTime>>();
         private readonly HashSet<ServerInstance> hooked = new HashSet<ServerInstance>();
         private DateTime lowMemorySince = DateTime.MaxValue;
@@ -119,6 +121,26 @@ namespace Launcher_Serveur.Core.Servers
             try
             {
                 var running = manager.Servers.Where(s => s.IsProcessAlive).ToList();
+
+                // TPS bas pendant 30 secondes de suite (Minecraft)
+                if (app.AlertOnLag)
+                {
+                    foreach (var s in running)
+                    {
+                        double? tps = s.TpsFresh;
+                        int n;
+                        lock (lowTps)
+                        {
+                            lowTps.TryGetValue(s.Name, out n);
+                            n = tps.HasValue && tps.Value < 15 ? n + 1 : 0;
+                            lowTps[s.Name] = n;
+                        }
+                        if (n == 3)
+                            Raise(s.Name, "lag", "warning", "Le serveur rame",
+                                "« " + s.Name + " » tourne à " + tps.Value.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + " TPS depuis 30 secondes (20 = normal). Les joueurs voient des blocs qui réapparaissent et des monstres qui sautent.\n" +
+                                "Pistes : donner plus de RAM (onglet Paramètres), baisser « view-distance » / « simulation-distance », prégénérer le monde (onglet Monde), ou retirer un mod/plugin gourmand.");
+                    }
+                }
 
                 // Mémoire du PC presque pleine (seulement si des serveurs tournent)
                 if (app.AlertOnRam && running.Count > 0)

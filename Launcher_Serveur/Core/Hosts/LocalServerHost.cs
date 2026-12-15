@@ -181,6 +181,8 @@ namespace Launcher_Serveur.Core.Hosts
                 Icon = ServerIcons.GetDataUrl(s),
                 Cpu = Math.Round(s.CpuPercent, 1),
                 Ram = s.RamBytes,
+                Tps = s.TpsFresh.HasValue ? Math.Round(s.TpsFresh.Value, 1) : (double?)null,
+                Mspt = s.MsptFresh.HasValue ? Math.Round(s.MsptFresh.Value, 1) : (double?)null,
                 PlayerCount = s.GetPlayerCount(),
                 Players = s.GetPlayers(),
                 TracksPlayers = s.TracksPlayers,
@@ -365,7 +367,7 @@ namespace Launcher_Serveur.Core.Hosts
 
         public Task<List<StatVm>> StatsAsync(string server)
         {
-            return Task.FromResult(Get(server).GetStatHistory().Select(x => new StatVm { Cpu = x.Cpu, Ram = x.Ram }).ToList());
+            return Task.FromResult(Get(server).GetStatHistory().Select(x => new StatVm { Cpu = x.Cpu, Ram = x.Ram, Tps = x.Tps }).ToList());
         }
 
         // ───────────────────────── Actions ─────────────────────────
