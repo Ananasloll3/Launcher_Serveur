@@ -150,7 +150,7 @@ namespace Launcher_Serveur.Core.Games.Minecraft
                 if (!Nbt.FindParts(nbt, parts, out status)) return null;
                 if (status != null)
                 {
-                    string st = status.StartsWith("minecraft:") ? status.Substring(10) : status;
+                    string st = status.StartsWith("minecraft:", StringComparison.Ordinal) ? status.Substring(10) : status;
                     full = st == "full" || st == "postprocessed" || st == "fullchunk";
                 }
                 using (var sha = System.Security.Cryptography.SHA1.Create())

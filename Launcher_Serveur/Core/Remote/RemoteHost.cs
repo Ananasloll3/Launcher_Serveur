@@ -612,20 +612,42 @@ namespace Launcher_Serveur.Core.Remote
             try
             {
                 Directory.CreateDirectory(AppSettings.AppDataFolder);
-                File.AppendAllText(RemoteStore.AuditPath, line + Environment.NewLine);
+                lock (journalLock)
+                {
+                    // Le journal grossissait sans fin : au-delà de 2 Mo, on garde seulement la moitié la plus récente
+                    var info = new FileInfo(RemoteStore.AuditPath);
+                    if (info.Exists && info.Length > JournalMaxBytes)
+                    {
+                        var keep = File.ReadAllLines(RemoteStore.AuditPath);
+                        File.WriteAllLines(RemoteStore.AuditPath, keep.Skip(keep.Length / 2));
+                    }
+                    File.AppendAllText(RemoteStore.AuditPath, line + Environment.NewLine);
+                }
             }
             catch { }
             var h = Audit;
             if (h != null) h(line);
         }
 
+        private const long JournalMaxBytes = 2 * 1024 * 1024;
+        private readonly object journalLock = new object();
+
         public List<string> ReadJournal(int max)
         {
             try
             {
                 if (!File.Exists(RemoteStore.AuditPath)) return new List<string>();
-                var lines = File.ReadAllLines(RemoteStore.AuditPath);
-                return lines.Skip(Math.Max(0, lines.Length - max)).ToList();
+                // Seulement les dernières lignes : pas besoin de garder tout le fichier en mémoire
+                var last = new Queue<string>(Math.Max(1, max));
+                lock (journalLock)
+                {
+                    foreach (string l in File.ReadLines(RemoteStore.AuditPath))
+                    {
+                        last.Enqueue(l);
+                        if (last.Count > max) last.Dequeue();
+                    }
+                }
+                return last.ToList();
             }
             catch { return new List<string>(); }
         }

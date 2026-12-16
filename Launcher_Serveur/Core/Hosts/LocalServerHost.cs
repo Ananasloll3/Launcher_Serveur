@@ -96,7 +96,7 @@ namespace Launcher_Serveur.Core.Hosts
             this.manager = manager;
             this.store = store;
             Pregen = new Games.Minecraft.PregenManager(manager);
-            waitingTimer = new System.Threading.Timer(_ => CheckWaitingAddons(), null, TimeSpan.FromMinutes(2), TimeSpan.FromHours(3));
+            waitingTimer = new System.Threading.Timer(_ => { var ignored = CheckWaitingAddonsAsync(); }, null, TimeSpan.FromMinutes(2), TimeSpan.FromHours(3));
             manager.InstanceAdded += Hook;
             manager.ListChanged += () => RaiseChanged(null);
             manager.StatsUpdated += () =>
@@ -452,9 +452,11 @@ namespace Launcher_Serveur.Core.Hosts
         }
 
         /// <summary>Toutes les 3 heures : les plugins/mods désactivés à une mise à jour ont-ils enfin une version compatible ?</summary>
-        private async void CheckWaitingAddons()
+        private async Task CheckWaitingAddonsAsync()
         {
-            foreach (var s in manager.Servers.ToList())
+            List<ServerInstance> all;
+            try { all = manager.Servers.ToList(); } catch { return; }
+            foreach (var s in all)
             {
                 if (s.Settings.WaitingAddons == null || s.Settings.WaitingAddons.Count == 0) continue;
                 try

@@ -139,9 +139,9 @@ namespace Launcher_Serveur.Core.Games.Minecraft
         private static DimensionVm Describe(string rel, string level)
         {
             string low = rel.ToLowerInvariant();
-            if (low.EndsWith("/dim-1") || low.EndsWith("/the_nether")) return new DimensionVm { Id = rel, Kind = "nether", Label = "Nether" };
-            if (low.EndsWith("/dim1") || low.EndsWith("/the_end")) return new DimensionVm { Id = rel, Kind = "end", Label = "End" };
-            if (low == level.ToLowerInvariant() || low.EndsWith("/overworld")) return new DimensionVm { Id = rel, Kind = "overworld", Label = "Monde normal" };
+            if (low.EndsWith("/dim-1", StringComparison.Ordinal) || low.EndsWith("/the_nether", StringComparison.Ordinal)) return new DimensionVm { Id = rel, Kind = "nether", Label = "Nether" };
+            if (low.EndsWith("/dim1", StringComparison.Ordinal) || low.EndsWith("/the_end", StringComparison.Ordinal)) return new DimensionVm { Id = rel, Kind = "end", Label = "End" };
+            if (low == level.ToLowerInvariant() || low.EndsWith("/overworld", StringComparison.Ordinal)) return new DimensionVm { Id = rel, Kind = "overworld", Label = "Monde normal" };
             return new DimensionVm { Id = rel, Kind = "other", Label = rel };
         }
 
@@ -203,7 +203,7 @@ namespace Launcher_Serveur.Core.Games.Minecraft
             ZipArchiveEntry e;
             if (index.TryGetValue(rel.ToLowerInvariant(), out e)) return e;
             string suffix = "/" + rel.ToLowerInvariant();
-            foreach (var kv in index) if (kv.Key.EndsWith(suffix)) return kv.Value;
+            foreach (var kv in index) if (kv.Key.EndsWith(suffix, StringComparison.Ordinal)) return kv.Value;
             return null;
         }
 
@@ -213,7 +213,7 @@ namespace Launcher_Serveur.Core.Games.Minecraft
             foreach (var e in zip.Entries)
             {
                 string k = e.FullName.Replace('\\', '/').ToLowerInvariant();
-                if (k.EndsWith(".mca") || k.EndsWith(".mcc")) d[k] = e;
+                if (k.EndsWith(".mca", StringComparison.Ordinal) || k.EndsWith(".mcc", StringComparison.Ordinal)) d[k] = e;
             }
             return d;
         }
@@ -427,7 +427,7 @@ namespace Launcher_Serveur.Core.Games.Minecraft
             foreach (var f in info.Files)
             {
                 string target = Path.GetFullPath(Path.Combine(s.WorkDir, f.Path.Replace('/', Path.DirectorySeparatorChar)));
-                if (!target.StartsWith(workRoot, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!target.StartsWith(workRoot.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
                 if (f.Existed)
                 {
                     string copy = Path.Combine(dir, f.Path.Replace('/', Path.DirectorySeparatorChar));

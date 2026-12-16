@@ -86,7 +86,13 @@ namespace Launcher_Serveur.Core.Storage
         {
             string dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            string json = Serialize(obj);
+            // Si une autre partie du launcher modifie une liste pendant la lecture (« Collection was modified »), on recommence
+            string json = null;
+            for (int attempt = 1; json == null; attempt++)
+            {
+                try { json = Serialize(obj); }
+                catch (InvalidOperationException) when (attempt < 4) { System.Threading.Thread.Sleep(20 * attempt); }
+            }
             // Un seul enregistrement à la fois : ils passent tous par le même fichier temporaire
             lock (saveLock)
             {

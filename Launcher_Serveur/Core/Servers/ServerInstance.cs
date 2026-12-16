@@ -1129,7 +1129,10 @@ namespace Launcher_Serveur.Core.Servers
 
                 tickFailures = 0; Tps = null; Mspt = null; SetState(ServerState.Starting);
                 p.Start();
+                // L'ancien processus (déjà terminé) gardait ses poignées Windows ouvertes à chaque redémarrage
+                var previous = process;
                 process = p;
+                if (previous != null && previous != p) { try { if (previous.HasExited) previous.Dispose(); } catch { } }
                 RememberProcess(p);
                 ApplyLimits(p);
                 p.BeginOutputReadLine();
@@ -1190,6 +1193,7 @@ namespace Launcher_Serveur.Core.Servers
         }
 
         private readonly List<QuietQuery> quietQueries = new List<QuietQuery>();
+        private readonly object stdinLock = new object();
 
         /// <summary>
         /// Envoie une commande au jeu sans l'afficher, et récupère les lignes de réponse qui correspondent à <paramref name="match"/>
@@ -1203,7 +1207,7 @@ namespace Launcher_Serveur.Core.Servers
             lock (quietQueries) quietQueries.Add(q);
             try
             {
-                lock (p) { p.StandardInput.WriteLine(command); p.StandardInput.Flush(); }
+                lock (stdinLock) { p.StandardInput.WriteLine(command); p.StandardInput.Flush(); }
                 var finished = await Task.WhenAny(q.Done.Task, Task.Delay(timeoutMs));
                 lock (q.Lines) return q.Lines.ToList();
             }
@@ -1246,10 +1250,13 @@ namespace Launcher_Serveur.Core.Servers
         public double? TpsFresh { get { return (DateTime.Now - tickAt).TotalSeconds < 30 ? Tps : null; } }
         public double? MsptFresh { get { return (DateTime.Now - tickAt).TotalSeconds < 30 ? Mspt : null; } }
 
-        private static readonly Regex TickQueryLines = new Regex(@"(The game is (running normally|frozen|sprinting)|Game is (frozen|sprinting)|Target tick rate: |Average time per tick: |Percentiles: P50: )");
+        private static readonly Regex TickQueryLines = new Regex(@"(The game is (running normally|frozen|sprinting)|Game is (frozen|sprinting)|Target tick rate: |Average time per tick: |Percentiles: P50: |" + UnknownCommand + ")");
         private static readonly Regex TickAverage = new Regex(@"Average time per tick: (\d+(?:[.,]\d+)?)\s*ms");
         private static readonly Regex TickTarget = new Regex(@"Target tick rate: (\d+(?:[.,]\d+)?)");
         private static readonly Regex PaperTpsLine = new Regex(@"TPS from last 1m, 5m, 15m: \*?(\d+(?:[.,]\d+)?)");
+        private static readonly Regex PaperTpsReply = new Regex(@"(TPS from last 1m, 5m, 15m: |" + UnknownCommand + ")");
+        /// <summary>Réponses « commande inconnue » : avalées aussi, pour ne pas remplir la console toutes les 10 s.</summary>
+        private const string UnknownCommand = @"Unknown or incomplete command|Unknown command|Incorrect argument for command|<--\[HERE\]|Unknown command\. Type";
 
         private static double ParseNum(string v)
         {
@@ -1277,7 +1284,7 @@ namespace Launcher_Serveur.Core.Servers
 
                 if (paper)
                 {
-                    var lines = await QueryQuietAsync("tps", PaperTpsLine, 1);
+                    var lines = await QueryQuietAsync("tps", PaperTpsReply, 1);
                     var m = lines.Select(l => PaperTpsLine.Match(l)).FirstOrDefault(x => x.Success);
                     if (m != null)
                     {
@@ -1435,8 +1442,8 @@ namespace Launcher_Serveur.Core.Servers
             try
             {
                 Emit("> " + command, LineKind.Command);
-                process.StandardInput.WriteLine(command);
-                process.StandardInput.Flush();
+                // Même verrou que les questions discrètes (TPS) : deux commandes ne doivent jamais se mélanger
+                lock (stdinLock) { process.StandardInput.WriteLine(command); process.StandardInput.Flush(); }
             }
             catch (Exception ex)
             {

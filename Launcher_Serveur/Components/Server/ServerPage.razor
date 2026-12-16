@@ -368,7 +368,10 @@ else
     {
         get
         {
-            var ext = Services.GetService(typeof(Launcher_Serveur.Core.Extensions.ExtensionManager)) as Launcher_Serveur.Core.Extensions.ExtensionManager;
+            // Un dernier rendu peut arriver pendant la fermeture de la fenêtre, quand les services sont déjà libérés
+            Launcher_Serveur.Core.Extensions.ExtensionManager ext;
+            try { ext = Services.GetService(typeof(Launcher_Serveur.Core.Extensions.ExtensionManager)) as Launcher_Serveur.Core.Extensions.ExtensionManager; }
+            catch (ObjectDisposedException) { return new List<string>(); }
             if (ext == null || Host == null || Host.IsRemote || !Can(RemoteRole.Admin)) return new List<string>();
             return ExtensionSlot.Titles(ext, Launcher_Serveur.Sdk.UiSlot.ServerTab, ServerName);
         }

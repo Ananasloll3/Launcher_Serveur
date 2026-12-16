@@ -224,7 +224,14 @@ Adresses : @(decoded.Addresses.Count == 0 ? "aucune" : string.Join(", ", decoded
         return c.LastConnected.HasValue ? "Dernière connexion : " + c.LastConnected.Value.ToString("dd/MM/yyyy HH:mm") : "Jamais connectée";
     }
 
-    private ConnectionManager Connections => Services.GetService(typeof(ConnectionManager)) as ConnectionManager;
+    private ConnectionManager Connections
+    {
+        get
+        {
+            try { return Services.GetService(typeof(ConnectionManager)) as ConnectionManager; }
+            catch (ObjectDisposedException) { return null; }
+        }
+    }
 
     private void Disconnect(RemoteServerHost host)
     {
