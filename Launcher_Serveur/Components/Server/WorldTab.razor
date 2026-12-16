@@ -1,12 +1,34 @@
 @* Onglet « Monde » des serveurs Minecraft Java : retour dans le temps d'une zone et prégénération *@
+@inject AppState State
 
-<div class="stack">
-    <ZoneCard Host="Host" ServerName="@ServerName" Running="@Summary.Alive" />
-    <PregenCard Host="Host" ServerName="@ServerName" />
+<div class="subnav-layout">
+    <nav class="settings-nav subnav">
+        <button class="settings-tab @(Current == "zone" ? "active" : "")" @onclick='() => State.SetTab(TabKey, "zone")'>
+            <span class="ico">🕰</span>
+            <span class="txt"><span class="name">Retour dans le temps</span><span class="sub">Remettre une zone</span></span>
+        </button>
+        <button class="settings-tab @(Current == "pregen" ? "active" : "")" @onclick='() => State.SetTab(TabKey, "pregen")'>
+            <span class="ico">🧭</span>
+            <span class="txt"><span class="name">Prégénération</span><span class="sub">Moins de lag en exploration</span></span>
+        </button>
+    </nav>
+    <div class="subnav-body">
+        @if (Current == "pregen")
+        {
+            <PregenCard Host="Host" ServerName="@ServerName" />
+        }
+        else
+        {
+            <ZoneCard Host="Host" ServerName="@ServerName" Running="@Summary.Alive" />
+        }
+    </div>
 </div>
 
 @code {
     [Parameter] public IServerHost Host { get; set; }
     [Parameter] public string ServerName { get; set; }
     [Parameter] public ServerVm Summary { get; set; }
+
+    private const string TabKey = "server-world";
+    private string Current => State.TabOf(TabKey, "zone");
 }

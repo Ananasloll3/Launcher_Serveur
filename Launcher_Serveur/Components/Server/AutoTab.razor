@@ -1,103 +1,171 @@
 @inject ToastService Toasts
 @inject AppSettings App
+@inject AppState State
 
 @if (Details == null) { <div class="dim">Chargement…</div> }
 else
 {
-    <div class="stack">
-        <div class="card stack">
-            <h3>Démarrage et crash</h3>
-            <label class="check"><input type="checkbox" @bind="a.AutoStart" /> Démarrer ce serveur à l'ouverture du launcher</label>
-            <label class="check"><input type="checkbox" @bind="a.AutoRestart" /> Redémarrer automatiquement en cas de crash (3 crashs maximum en 10 minutes)</label>
-        </div>
-
-        <div class="card stack">
-            <h3>💤 Veille automatique</h3>
-            <span class="dim small">Économise la mémoire et le processeur de ton PC quand personne ne joue.</span>
-            @if (Details.Auto.IdleAvailable)
+    <div class="subnav-layout">
+        <nav class="settings-nav subnav">
+            @foreach (var t in Sections)
             {
-                <div class="inline">
-                    <label class="check"><input type="checkbox" @bind="a.IdleStop" /> Arrêter le serveur quand personne n'est connecté depuis</label>
-                    <input class="input narrow" type="number" min="1" max="1440" @bind="a.IdleMinutes" />
-                    <span>minutes</span>
-                    @if (a.IdleStop && Details.Auto.IdleStopAt != null) { <span class="badge">arrêt à @Details.Auto.IdleStopAt si personne ne vient</span> }
-                </div>
+                var id = t.Id;
+                <button class="settings-tab @(Current == id ? "active" : "")" @onclick="() => State.SetTab(TabKey, id)">
+                    <span class="ico">@t.Icon</span>
+                    <span class="txt"><span class="name">@t.Name</span><span class="sub">@t.Sub</span></span>
+                </button>
             }
-            else
-            {
-                <span class="notice">L'arrêt automatique n'est pas possible pour ce jeu : le launcher ne sait pas compter ses joueurs.</span>
-            }
-            @if (Details.Auto.WakeAvailable)
-            {
-                <label class="check"><input type="checkbox" @bind="a.WakeOnConnect" /> Réveiller le serveur quand un joueur essaie de se connecter</label>
-                @if (a.WakeOnConnect)
-                {
-                    <div class="notice">Quand le serveur est arrêté, il reste visible dans la liste des serveurs du jeu avec la mention « En veille ». Le premier joueur qui se connecte le réveille : il reçoit le message « Reviens dans environ 30 secondes », puis peut rejoindre normalement.
-Le launcher doit rester ouvert (il peut être réduit dans la barre des tâches).</div>
-                }
-                @if (Details.Auto.Sleeping) { <span class="badge st-Sleeping"><span class="dot st-Sleeping"></span>En veille en ce moment</span> }
-                @if (!string.IsNullOrEmpty(Details.Auto.SleepError)) { <span class="notice error">@Details.Auto.SleepError</span> }
-            }
-            else
-            {
-                <span class="dim small">Le réveil à la connexion est disponible pour les serveurs Minecraft Java.</span>
-            }
-        </div>
+        </nav>
 
-        <div class="card stack">
-            <h3>Redémarrage programmé</h3>
-            <div class="inline">
-                <label class="check"><input type="checkbox" @bind="a.ScheduledRestart" /> Redémarrer toutes les</label>
-                <input class="input narrow" type="number" min="1" max="168" @bind="a.ScheduledHours" />
-                <span>heures</span>
-                @if (a.ScheduledRestart && Details.Auto.NextRestart != null) { <span class="badge">prochain à @Details.Auto.NextRestart</span> }
-            </div>
-            <span class="dim small">Les joueurs sont prévenus 1 minute avant, si le jeu a une commande d'annonce.</span>
-        </div>
-
-        <div class="card stack">
-            <h3>Sauvegardes automatiques</h3>
-            <div class="inline">
-                <label class="check"><input type="checkbox" @bind="a.AutoBackup" /> Sauvegarder toutes les</label>
-                <input class="input narrow" type="number" min="5" max="10080" @bind="a.BackupMinutes" />
-                <span>minutes (pendant que le serveur tourne)</span>
-                @if (a.AutoBackup && Details.Auto.NextBackup != null) { <span class="badge">prochaine à @Details.Auto.NextBackup</span> }
-            </div>
-            <div class="inline">
-                <span>Garder les</span>
-                <input class="input narrow" type="number" min="1" max="1000" @bind="a.BackupKeep" />
-                <span>dernières sauvegardes</span>
-            </div>
-        </div>
-
-        @if (!string.IsNullOrEmpty(Details.SteamAppId))
-        {
-            <div class="card stack">
-                <h3>Mise à jour (SteamCMD)</h3>
-                <span class="dim small">Application Steam @Details.SteamAppId. SteamCMD est téléchargé automatiquement s'il manque.</span>
-                <label class="check"><input type="checkbox" @bind="a.UpdateBeforeStart" /> Mettre à jour le serveur avant chaque démarrage</label>
-                <label class="check"><input type="checkbox" checked="@betaOn" @onchange="e => betaOn = (bool)e.Value" /> Utiliser une version bêta du jeu</label>
-                @if (betaOn)
-                {
-                    <div class="inline">
-                        <span>Nom de la branche</span>
-                        <input class="input" style="max-width:220px" placeholder="ex : public-test" @bind="branch" />
-                        <button class="btn ghost small" @onclick="SaveBranch">Appliquer</button>
+        <div class="subnav-body">
+            @switch (Current)
+            {
+                case "sleep":
+                    <div class="card prows">
+                        @if (Details.Auto.IdleAvailable)
+                        {
+                            <div class="prow">
+                                <div class="plabel">
+                                    <b>Arrêt quand personne ne joue</b>
+                                    <span class="desc">Économise la mémoire et le processeur de ton PC.</span>
+                                </div>
+                                <div class="pctl">
+                                    <label class="switch small"><input type="checkbox" @bind="a.IdleStop" /><span>@(a.IdleStop ? "Activé" : "Désactivé")</span></label>
+                                    @if (a.IdleStop)
+                                    {
+                                        <div class="inline"><span>Après</span><input class="input narrow" type="number" min="1" max="1440" @bind="a.IdleMinutes" /><span>minutes sans joueur</span></div>
+                                        @if (Details.Auto.IdleStopAt != null) { <span class="hint">@IdleStopText</span> }
+                                    }
+                                </div>
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="prow"><div class="plabel"><b>Arrêt quand personne ne joue</b><span class="desc">Pas possible pour ce jeu : le launcher ne sait pas compter ses joueurs.</span></div><div class="pctl"></div></div>
+                        }
+                        @if (Details.Auto.WakeAvailable)
+                        {
+                            <div class="prow">
+                                <div class="plabel">
+                                    <b>Réveil à la connexion</b>
+                                    <span class="desc">Le serveur arrêté reste visible dans le jeu avec la mention « En veille ». Le premier joueur qui se connecte le réveille (environ 30 secondes).</span>
+                                </div>
+                                <div class="pctl">
+                                    <label class="switch small"><input type="checkbox" @bind="a.WakeOnConnect" /><span>@(a.WakeOnConnect ? "Activé" : "Désactivé")</span></label>
+                                    @if (Details.Auto.Sleeping) { <span class="badge st-Sleeping"><span class="dot st-Sleeping"></span>En veille en ce moment</span> }
+                                </div>
+                            </div>
+                        }
                     </div>
-                    <span class="dim small">Le nom vient du jeu : il est indiqué sur sa page Steam ou par ses créateurs (souvent « public-test », « experimental » ou « beta »). Les bêtas peuvent contenir des bugs : fais une sauvegarde avant. La branche est installée à la prochaine mise à jour.</span>
-                }
-                else if (!string.IsNullOrEmpty(Details.SteamBranch))
-                {
-                    <div class="btn-row"><span class="dim small grow">@BranchOffText</span><button class="btn ghost small" @onclick="SaveBranch">Appliquer</button></div>
-                }
-                <div class="btn-row">
-                    <button class="btn ghost" disabled="@Summary.Active" @onclick="Update">⬇ Mettre à jour maintenant</button>
-                </div>
-            </div>
-        }
+                    @if (a.WakeOnConnect && Details.Auto.WakeAvailable) { <span class="dim small">Le launcher doit rester ouvert (il peut être réduit dans la barre des tâches).</span> }
+                    @if (!string.IsNullOrEmpty(Details.Auto.SleepError)) { <span class="notice error">@Details.Auto.SleepError</span> }
+                    break;
 
-        <div class="btn-row">
-            <button class="btn primary" @onclick="Save">Enregistrer</button>
+                case "backups":
+                    <div class="card prows">
+                        <div class="prow">
+                            <div class="plabel">
+                                <b>Sauvegardes automatiques</b>
+                                <span class="desc">Pendant que le serveur tourne.</span>
+                            </div>
+                            <div class="pctl">
+                                <label class="switch small"><input type="checkbox" @bind="a.AutoBackup" /><span>@(a.AutoBackup ? "Activé" : "Désactivé")</span></label>
+                                @if (a.AutoBackup)
+                                {
+                                    <div class="inline"><span>Toutes les</span><input class="input narrow" type="number" min="5" max="10080" @bind="a.BackupMinutes" /><span>minutes</span></div>
+                                    @if (Details.Auto.NextBackup != null) { <span class="hint">@NextBackupText</span> }
+                                }
+                            </div>
+                        </div>
+                        <div class="prow">
+                            <div class="plabel">
+                                <b>Sauvegardes gardées</b>
+                                <span class="desc">Les plus anciennes sont supprimées au-delà.</span>
+                            </div>
+                            <div class="pctl inline"><input class="input narrow" type="number" min="1" max="1000" @bind="a.BackupKeep" /><span>dernières</span></div>
+                        </div>
+                    </div>
+                    break;
+
+                case "steam":
+                    <div class="card prows">
+                        <div class="prow">
+                            <div class="plabel">
+                                <b>Mise à jour avant chaque démarrage</b>
+                                <span class="desc">@SteamText</span>
+                            </div>
+                            <div class="pctl"><label class="switch small"><input type="checkbox" @bind="a.UpdateBeforeStart" /><span>@(a.UpdateBeforeStart ? "Activé" : "Désactivé")</span></label></div>
+                        </div>
+                        <div class="prow">
+                            <div class="plabel">
+                                <b>Version bêta du jeu</b>
+                                <span class="desc">Le nom de la branche est indiqué sur la page Steam du jeu (souvent « public-test », « experimental » ou « beta »). Fais une sauvegarde avant.</span>
+                            </div>
+                            <div class="pctl">
+                                <label class="switch small"><input type="checkbox" checked="@betaOn" @onchange="e => betaOn = (bool)e.Value" /><span>@(betaOn ? "Activé" : "Désactivé")</span></label>
+                                @if (betaOn)
+                                {
+                                    <div class="inline">
+                                        <input class="input" style="max-width:220px" placeholder="ex : public-test" @bind="branch" />
+                                        <button class="btn ghost small" @onclick="SaveBranch">Appliquer</button>
+                                    </div>
+                                }
+                                else if (!string.IsNullOrEmpty(Details.SteamBranch))
+                                {
+                                    <span class="hint">@BranchOffText</span>
+                                    <button class="btn ghost small" @onclick="SaveBranch">Appliquer</button>
+                                }
+                            </div>
+                        </div>
+                    </div>
+                    <div class="btn-row">
+                        <button class="btn ghost" disabled="@Summary.Active" @onclick="Update">⬇ Mettre à jour maintenant</button>
+                        @if (Summary.Active) { <span class="dim small">Arrête le serveur pour le mettre à jour.</span> }
+                    </div>
+                    break;
+
+                default:
+                    <div class="card prows">
+                        <div class="prow">
+                            <div class="plabel">
+                                <b>Démarrer avec le launcher</b>
+                                <span class="desc">Le serveur démarre tout seul à l'ouverture du launcher.</span>
+                            </div>
+                            <div class="pctl"><label class="switch small"><input type="checkbox" @bind="a.AutoStart" /><span>@(a.AutoStart ? "Activé" : "Désactivé")</span></label></div>
+                        </div>
+                        <div class="prow">
+                            <div class="plabel">
+                                <b>Redémarrer après un crash</b>
+                                <span class="desc">3 crashs maximum en 10 minutes, ensuite le launcher arrête d'insister.</span>
+                            </div>
+                            <div class="pctl"><label class="switch small"><input type="checkbox" @bind="a.AutoRestart" /><span>@(a.AutoRestart ? "Activé" : "Désactivé")</span></label></div>
+                        </div>
+                        <div class="prow">
+                            <div class="plabel">
+                                <b>Redémarrage programmé</b>
+                                <span class="desc">Les joueurs sont prévenus 1 minute avant, si le jeu a une commande d'annonce.</span>
+                            </div>
+                            <div class="pctl">
+                                <label class="switch small"><input type="checkbox" @bind="a.ScheduledRestart" /><span>@(a.ScheduledRestart ? "Activé" : "Désactivé")</span></label>
+                                @if (a.ScheduledRestart)
+                                {
+                                    <div class="inline"><span>Toutes les</span><input class="input narrow" type="number" min="1" max="168" @bind="a.ScheduledHours" /><span>heures</span></div>
+                                    @if (Details.Auto.NextRestart != null) { <span class="hint">@NextRestartText</span> }
+                                }
+                            </div>
+                        </div>
+                    </div>
+                    break;
+            }
+
+            @if (Dirty)
+            {
+                <div class="save-bar">
+                    <span class="grow">Modifications non enregistrées.</span>
+                    <button class="btn ghost" @onclick="Reset">Annuler</button>
+                    <button class="btn primary" @onclick="Save">Enregistrer</button>
+                </div>
+            }
         </div>
     </div>
 }
@@ -111,6 +179,56 @@ Le launcher doit rester ouvert (il peut être réduit dans la barre des tâches)
 
     private AutoVm a = new AutoVm();
     private DetailsVm last;
+    private const string TabKey = "server-auto";
+
+    private record Section(string Id, string Icon, string Name, string Sub);
+
+    private List<Section> Sections
+    {
+        get
+        {
+            var list = new List<Section>
+            {
+                new Section("start", "▶", "Démarrage", "Crash, redémarrage"),
+                new Section("sleep", "💤", "Veille", "Quand personne ne joue"),
+                new Section("backups", "💾", "Sauvegardes", "Automatiques"),
+            };
+            if (!string.IsNullOrEmpty(Details.SteamAppId)) list.Add(new Section("steam", "⬇", "Mises à jour", "SteamCMD, bêta"));
+            return list;
+        }
+    }
+
+    private string Current
+    {
+        get
+        {
+            string id = State.TabOf(TabKey, "start");
+            return Sections.Any(x => x.Id == id) ? id : "start";
+        }
+    }
+
+    private string IdleStopText => "Arrêt à " + Details.Auto.IdleStopAt + " si personne ne vient.";
+    private string NextBackupText => "Prochaine sauvegarde à " + Details.Auto.NextBackup + ".";
+    private string NextRestartText => "Prochain redémarrage à " + Details.Auto.NextRestart + ".";
+    private string SteamText => "Application Steam " + Details.SteamAppId + ". SteamCMD est téléchargé tout seul s'il manque.";
+
+    private bool Dirty
+    {
+        get
+        {
+            var x = Details?.Auto;
+            if (x == null) return false;
+            return a.AutoStart != x.AutoStart || a.AutoRestart != x.AutoRestart || a.ScheduledRestart != x.ScheduledRestart || a.ScheduledHours != x.ScheduledHours
+                || a.AutoBackup != x.AutoBackup || a.BackupMinutes != x.BackupMinutes || a.BackupKeep != x.BackupKeep || a.UpdateBeforeStart != x.UpdateBeforeStart
+                || a.IdleStop != x.IdleStop || a.IdleMinutes != x.IdleMinutes || a.WakeOnConnect != x.WakeOnConnect;
+        }
+    }
+
+    private void Reset()
+    {
+        last = null;
+        OnParametersSet();
+    }
 
     protected override void OnParametersSet()
     {

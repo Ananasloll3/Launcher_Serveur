@@ -179,3 +179,12 @@ window.launcher.copyText = async function (text) {
     }
 };
 window.launcher.openUrl = function (url) { window.open(url, '_blank', 'noopener'); };
+
+// Échap ferme le menu déroulant ouvert, sinon la fenêtre du dessus (comme un clic à côté)
+document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    var menus = document.querySelectorAll('.dropdown-backdrop');
+    if (menus.length) { menus[menus.length - 1].click(); e.preventDefault(); return; }
+    var modals = document.querySelectorAll('.modal-backdrop');
+    if (modals.length) { modals[modals.length - 1].click(); e.preventDefault(); }
+});

@@ -2694,3 +2694,37 @@ Ticks par seconde : 20 = parfait, en dessous de 15 les joueurs sentent le lag. T
 Ticks par seconde : 20 = parfait, en dessous de 15 les joueurs sentent le lag	Ticks per second: 20 = perfect, below 15 players feel the lag	每秒刻数：20 = 完美，低于 15 时玩家会感到卡顿
 Launcher_Serveur/1.0 (contact: zekromlebon@gmail.com)		
 « {0} » tourne à {1} TPS depuis 30 secondes (20 = normal). Les joueurs voient des blocs qui réapparaissent et des monstres qui sautent.\nPistes : donner plus de RAM (onglet Paramètres), baisser « view-distance » / « simulation-distance », prégénérer le monde (onglet Monde), ou retirer un mod/plugin gourmand.	“{0}” has been running at {1} TPS for 30 seconds (20 = normal). Players see blocks reappearing and mobs jumping around.\nIdeas: give it more RAM (Settings tab), lower “view-distance” / “simulation-distance”, pre-generate the world (World tab), or remove a heavy mod/plugin.	“{0}” 已连续 30 秒以 {1} TPS 运行（20 = 正常）。玩家会看到方块重新出现、怪物瞬移。\n建议：增加内存（参数选项卡），降低“view-distance”/“simulation-distance”，预生成世界（世界选项卡），或移除占用资源的模组/插件。
+3 crashs maximum en 10 minutes, ensuite le launcher arrête d'insister.	3 crashes at most in 10 minutes, then the launcher stops trying.	10 分钟内最多 3 次崩溃，之后启动器不再尝试。
+Application Steam {0}. SteamCMD est téléchargé tout seul s'il manque.	Steam app {0}. SteamCMD is downloaded automatically if it's missing.	Steam 应用 {0}。缺少 SteamCMD 时会自动下载。
+Après	After	在
+Arrêt quand personne ne joue	Stop when nobody is playing	无人游玩时停止
+Arrêt à {0} si personne ne vient.	Stops at {0} if nobody joins.	如果无人加入，将在 {0} 停止。
+Arrête le serveur pour le mettre à jour.	Stop the server to update it.	请先停止服务器再更新。
+Crash, redémarrage	Crash, restart	崩溃、重启
+Démarrer avec le launcher	Start with the launcher	随启动器启动
+Le launcher doit rester ouvert (il peut être réduit dans la barre des tâches).	The launcher must stay open (it can be minimized to the taskbar).	启动器需要保持打开（可以最小化到任务栏）。
+Le nom de la branche est indiqué sur la page Steam du jeu (souvent « public-test », « experimental » ou « beta »). Fais une sauvegarde avant.	The branch name is shown on the game's Steam page (often “public-test”, “experimental” or “beta”). Make a backup first.	分支名称见游戏的 Steam 页面（通常为“public-test”、“experimental”或“beta”）。请先备份。
+Le serveur arrêté reste visible dans le jeu avec la mention « En veille ». Le premier joueur qui se connecte le réveille (environ 30 secondes).	The stopped server stays visible in the game marked “Sleeping”. The first player who connects wakes it up (about 30 seconds).	已停止的服务器仍会在游戏中显示为“休眠中”。第一个连接的玩家会唤醒它（约 30 秒）。
+Le serveur démarre tout seul à l'ouverture du launcher.	The server starts on its own when the launcher opens.	启动器打开时服务器会自动启动。
+Les plus anciennes sont supprimées au-delà.	Older ones are deleted beyond that.	超出后会删除最旧的。
+Mise à jour avant chaque démarrage	Update before each start	每次启动前更新
+Modifications non enregistrées.	Unsaved changes.	有未保存的更改。
+Pas possible pour ce jeu : le launcher ne sait pas compter ses joueurs.	Not possible for this game: the launcher can't count its players.	此游戏不支持：启动器无法统计其玩家数。
+Pendant que le serveur tourne.	While the server is running.	服务器运行时。
+Prochain redémarrage à {0}.	Next restart at {0}.	下次重启时间：{0}。
+Prochaine sauvegarde à {0}.	Next backup at {0}.	下次备份时间：{0}。
+Quand personne ne joue	When nobody is playing	无人游玩时
+Redémarrer après un crash	Restart after a crash	崩溃后重启
+Réveil à la connexion	Wake on connect	连接时唤醒
+Sauvegardes gardées	Backups kept	保留的备份
+SteamCMD, bêta	SteamCMD, beta	SteamCMD、测试版
+Toutes les	Every	每
+Veille	Sleep	休眠
+Version bêta du jeu	Beta version of the game	游戏测试版
+dernières	most recent	个最新的
+minutes sans joueur	minutes without players	分钟无玩家后
+Économise la mémoire et le processeur de ton PC.	Saves your PC's memory and CPU.	节省电脑的内存和处理器。
+Moins de lag en exploration	Less lag when exploring	探索时更流畅
+Prégénération	Pre-generation	预生成
+Remettre une zone	Put an area back	恢复一个区域
+Retour dans le temps	Roll back	时光回溯
